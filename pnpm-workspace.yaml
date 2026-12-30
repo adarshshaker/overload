@@ -1,0 +1,10 @@
+packages:
+  - 'apps/*'
+  - 'api'
+  - 'packages/*'
+  - 'coach'
+
+# Dependency install scripts are blocked by default. lefthook's postinstall
+# only runs `lefthook install`, which the root `prepare` script already does.
+allowBuilds:
+  lefthook: false
