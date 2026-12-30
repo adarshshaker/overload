@@ -1,0 +1,44 @@
+# Local development databases. Credentials come from .env (copy .env.example).
+# Ports bind to 127.0.0.1 only, so the databases are not reachable from the network.
+name: overload
+
+x-postgres: &postgres
+  # Keep in sync with api/test/integration/postgres.ts (Testcontainers).
+  image: pgvector/pgvector:1.0.0-pg16-bookworm
+  restart: unless-stopped
+  environment: &postgres-env
+    POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  healthcheck:
+    test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 10s
+
+services:
+  postgres:
+    <<: *postgres
+    environment:
+      <<: *postgres-env
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  # Separate, disposable database for running the API against by hand in tests.
+  # Data lives in tmpfs and is gone when the container stops.
+  postgres-test:
+    <<: *postgres
+    environment:
+      <<: *postgres-env
+      POSTGRES_DB: ${POSTGRES_TEST_DB:?set POSTGRES_TEST_DB in .env}
+    ports:
+      - '127.0.0.1:${POSTGRES_TEST_PORT:-5433}:5432'
+    tmpfs:
+      - /var/lib/postgresql/data
+
+volumes:
+  pgdata:
+    name: overload-pgdata
