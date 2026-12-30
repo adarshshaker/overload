@@ -15,10 +15,7 @@ if (!result.ok) {
 
 const { config } = result;
 const logger = createLogger(config);
-const pool = createPool(config);
-pool.on('error', (err) => {
-  logger.error({ err }, 'idle database client error');
-});
+const pool = createPool(config, logger);
 
 const app = createApp({ config, db: pool, logger });
 const server = app.listen(config.port, () => {

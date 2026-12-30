@@ -2,8 +2,7 @@
 # Ports bind to 127.0.0.1 only, so the databases are not reachable from the network.
 name: overload
 
-x-postgres: &postgres
-  # Keep in sync with api/test/integration/postgres.ts (Testcontainers).
+x-postgres: &postgres # Keep in sync with api/test/integration/postgres.ts (Testcontainers).
   image: pgvector/pgvector:1.0.0-pg16-bookworm
   restart: unless-stopped
   environment: &postgres-env
