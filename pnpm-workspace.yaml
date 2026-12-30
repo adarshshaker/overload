@@ -6,5 +6,11 @@ packages:
 
 # Dependency install scripts are blocked by default. lefthook's postinstall
 # only runs `lefthook install`, which the root `prepare` script already does.
+# esbuild ships platform binaries as optional deps; ssh2/cpu-features (via
+# testcontainers) fall back to pure JS; protobufjs's script is a notice only.
 allowBuilds:
   lefthook: false
+  esbuild: false
+  cpu-features: false
+  ssh2: false
+  protobufjs: false
