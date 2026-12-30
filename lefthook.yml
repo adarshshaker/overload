@@ -1,42 +1,12 @@
-# EXAMPLE USAGE:
-#
-#   Refer for explanation to following link:
-#   https://lefthook.dev/configuration/
-#
-# pre-push:
-#   jobs:
-#     - name: packages audit
-#       tags:
-#         - frontend
-#         - security
-#       run: yarn audit
-#
-#     - name: gems audit
-#       tags:
-#         - backend
-#         - security
-#       run: bundle audit
-#
-# pre-commit:
-#   parallel: true
-#   jobs:
-#     - run: yarn eslint {staged_files}
-#       glob: "*.{js,ts,jsx,tsx}"
-#
-#     - name: rubocop
-#       glob: "*.rb"
-#       exclude:
-#         - config/application.rb
-#         - config/routes.rb
-#       run: bundle exec rubocop --force-exclusion -- {all_files}
-#
-#     - name: govet
-#       files: git ls-files -m
-#       glob: "*.go"
-#       run: go vet -- {files}
-#
-#     - script: "hello.js"
-#       runner: node
-#
-#     - script: "hello.go"
-#       runner: go run
+# Git hooks, installed by `pnpm install` (root "prepare" script runs `lefthook install`).
+pre-commit:
+  jobs:
+    - name: gitleaks
+      # Block commits that contain secrets. Fails, rather than skipping, if gitleaks is missing,
+      # so the check can't be bypassed by accident. Install: brew install gitleaks
+      run: |
+        if ! command -v gitleaks >/dev/null 2>&1; then
+          echo "gitleaks is not installed, so the secret scan cannot run. Install it: brew install gitleaks" >&2
+          exit 1
+        fi
+        gitleaks git --pre-commit --staged --redact --no-banner --verbose
