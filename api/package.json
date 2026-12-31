@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --conditions=@overload/source --env-file-if-exists=../.env src/server.ts",
+    "dev:worker": "tsx watch --conditions=@overload/source --env-file-if-exists=../.env src/worker.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
+    "worker": "node dist/worker.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
@@ -23,10 +25,14 @@
     "express-rate-limit": "8.7.6",
     "helmet": "9.0.0",
     "jose": "6.3.1",
+    "multer": "2.5.0",
     "node-pg-migrate": "9.0.1",
+    "openai": "7.82.1",
     "pg": "8.23.1",
+    "pg-boss": "12.43.0",
     "pino": "10.4.0",
     "pino-http": "11.0.0",
+    "sharp": "0.35.6",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -34,6 +40,7 @@
     "@types/compression": "1.8.1",
     "@types/cors": "2.8.19",
     "@types/express": "5.0.6",
+    "@types/multer": "2.3.0",
     "@types/pg": "8.23.1",
     "@types/supertest": "7.2.1",
     "supertest": "7.3.2",

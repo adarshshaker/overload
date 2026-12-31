@@ -12,6 +12,11 @@ import {
 } from '../db/pg-errors.js';
 import { AppError, notFound } from '../errors.js';
 import {
+  type ActivityLevel,
+  ageFromBirthYear,
+  maintenanceCalories,
+} from '../nutrition/maintenance.js';
+import {
   type ColumnDef,
   type NormalizedValue,
   normalize,
@@ -293,6 +298,23 @@ export async function applyChanges(
     byTable.set(change.table, list);
   }
 
+  // The profile is one row per user whose id is the user's id, so every device edits the same
+  // row and edits merge per field. It is never deleted except with the account.
+  for (const index of byTable.get('user_profile') ?? []) {
+    const change = changes.at(index);
+    if (!change) continue;
+    if (change.id !== userId) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Invalid request', [
+        { path: `${change.path}.id`, message: 'The user_profile id must be the user’s id' },
+      ]);
+    }
+    if (change.op === 'delete') {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Invalid request', [
+        { path: change.path, message: 'The profile cannot be deleted' },
+      ]);
+    }
+  }
+
   // 1. Lock and load every existing row the batch touches; refuse other users' rows.
   const state = new Map<SyncPushTable, Map<string, RowState>>();
   for (const table of SYNC_PUSH_TABLES) {
@@ -429,8 +451,16 @@ export async function applyChanges(
         }
       }
     }
+    const derived = new Map<string, Record<string, NormalizedValue>>();
+    if (table === 'user_profile') {
+      for (const row of [...inserts, ...updates]) {
+        const source = changes.find((c) => c.table === table && c.id === row.id);
+        derived.set(row.id, await deriveProfile(client, userId, row, source?.path ?? 'body'));
+      }
+    }
     const toJson = (row: RowState) => ({
       ...Object.fromEntries(row.values),
+      ...derived.get(row.id),
       id: row.id,
       deleted_at: row.deletedAt,
       field_timestamps: Object.fromEntries(row.stamps),
@@ -457,6 +487,45 @@ export async function applyChanges(
     mapWriteError(err);
   }
   return changes.map((_change, index) => statuses.get(index) ?? 'unchanged');
+}
+
+const MIN_AGE = 13;
+const MAX_AGE = 120;
+
+/**
+ * maintenance_calories for a profile row about to be written, from its merged values: Mifflin-St
+ * Jeor times the activity multiplier, with the age as of the user's local date (13 to 120).
+ */
+async function deriveProfile(
+  client: pg.PoolClient,
+  userId: string,
+  row: RowState,
+  path: string,
+): Promise<Record<string, NormalizedValue>> {
+  const { rows } = await client.query<{ today: string }>(
+    `SELECT to_char(now() AT TIME ZONE time_zone, 'YYYY-MM-DD') AS today FROM users WHERE id = $1`,
+    [userId],
+  );
+  const today = rows[0]?.today;
+  if (today === undefined) throw notFound();
+  const value = (name: string) => row.values.get(name) ?? null;
+  const ageYears = ageFromBirthYear(Number(value('birth_year')), today);
+  if (ageYears < MIN_AGE || ageYears > MAX_AGE) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Invalid request', [
+      { path: `${path}.fields.birthYear`, message: `Age must be ${MIN_AGE} to ${MAX_AGE}` },
+    ]);
+  }
+  return {
+    maintenance_calories: maintenanceCalories(
+      {
+        sex: value('sex') === 'female' ? 'female' : 'male',
+        weightLbs: Number(value('weight_lbs')),
+        heightInches: Number(value('height_inches')),
+        ageYears,
+      },
+      String(value('activity_level')) as ActivityLevel,
+    ),
+  };
 }
 
 /** Loads live rows outside the batch that clash with batch rows into rowsById, locked. */

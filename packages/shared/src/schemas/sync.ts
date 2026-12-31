@@ -14,6 +14,7 @@ import {
   WaterLogFieldsShape,
   WaterLogSchema,
 } from './logs.js';
+import { UserProfileFieldsShape, UserProfileRowSchema } from './nutrition.js';
 import {
   ExerciseFieldsShape,
   ExerciseSchema,
@@ -39,6 +40,7 @@ export const SYNC_PULL_LIMIT_MAX = 1000;
  * one batch can create an exercise and the sets that reference it.
  */
 export const SYNC_PUSH_TABLES = [
+  'user_profile',
   'exercises',
   'programs',
   'program_days',
@@ -64,6 +66,7 @@ export const SyncPullTableSchema = z.enum(SYNC_PULL_TABLES);
 export type SyncPullTable = z.infer<typeof SyncPullTableSchema>;
 
 const FIELD_SHAPES = {
+  user_profile: UserProfileFieldsShape,
   exercises: ExerciseFieldsShape,
   programs: ProgramFieldsShape,
   program_days: ProgramDayFieldsShape,
@@ -105,6 +108,7 @@ function upsertChange<T extends SyncPushTable>(table: T) {
 }
 
 export const SyncUpsertChangeSchema = z.discriminatedUnion('table', [
+  upsertChange('user_profile'),
   upsertChange('exercises'),
   upsertChange('programs'),
   upsertChange('program_days'),
@@ -119,7 +123,10 @@ export const SyncUpsertChangeSchema = z.discriminatedUnion('table', [
 ]);
 export type SyncUpsertChange = z.infer<typeof SyncUpsertChangeSchema>;
 
-/** Soft-deletes the row. A delete of a row the server never saw is ignored. */
+/**
+ * Soft-deletes the row. A delete of a row the server never saw is ignored. The user_profile row
+ * can't be deleted (400): it goes away only with the account (DELETE /me).
+ */
 export const SyncDeleteChangeSchema = z.strictObject({
   op: z.literal('delete'),
   table: SyncPushTableSchema,
@@ -168,6 +175,7 @@ const pulled = <T extends SyncPullTable, R extends z.ZodType>(table: T, row: R) 
 
 /** One changed row, soft-deleted rows included (deletedAt set). */
 export const SyncPulledChangeSchema = z.discriminatedUnion('table', [
+  pulled('user_profile', UserProfileRowSchema),
   pulled('exercises', ExerciseSchema),
   pulled('programs', ProgramSchema),
   pulled('program_days', ProgramDaySchema),

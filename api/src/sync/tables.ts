@@ -66,6 +66,26 @@ function col(name: string, type: ColumnType, options: ColOptions = {}): ColumnDe
 const req = { required: true } as const;
 
 const TABLES: Record<SyncPullTable, TableDef> = {
+  user_profile: {
+    name: 'user_profile',
+    columns: [
+      col('birth_year', 'int', req),
+      col('sex', 'text', req),
+      col('height_inches', 'numeric', { ...req, scale: 1 }),
+      col('weight_lbs', 'numeric', { ...req, scale: 1 }),
+      col('activity_level', 'text', req),
+      col('weight_unit', 'text', { default: 'lbs' }),
+      col('water_goal_oz', 'int', { default: 64 }),
+      col('week_start', 'text', { default: 'monday' }),
+      col('maintenance_calories', 'int', { readOnly: true }),
+      col('adaptive_maintenance_calories', 'int', { readOnly: true }),
+      // Changes only through PUT /profile: never written by sync.
+      col('health_data_ai_consent', 'bool', { readOnly: true }),
+    ],
+    // Computed by the engine from the merged row (see deriveProfile in engine.ts) and passed in
+    // the row JSON: never taken from the client.
+    derivedOnWrite: { maintenance_calories: 'r.maintenance_calories' },
+  },
   exercises: {
     name: 'exercises',
     columns: [

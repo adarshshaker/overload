@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
 
 /** Files in api/migrations. Update when adding a migration. */
-const MIGRATION_COUNT = 9;
+const MIGRATION_COUNT = 11;
 
 /** Every table that holds a user's data and syncs to devices. */
 const SYNCED_TABLES = [
@@ -213,8 +213,13 @@ describe('migrations', () => {
 
     expect(await ruleKinds()).toEqual(RULES.map(() => 'deferred'));
 
-    const down = await migrate({ databaseUrl: url, direction: 'down', count: 1 });
-    expect(down).toEqual(['1798700009000_deferrable-unique-constraints']);
+    // Later migrations come after 9, so roll them back too to reach 9's down step.
+    const down = await migrate({ databaseUrl: url, direction: 'down', count: 3 });
+    expect(down).toEqual([
+      '1798700011000_profile-sync-and-token-cleanup',
+      '1798700010000_nutrition-ai-and-jobs',
+      '1798700009000_deferrable-unique-constraints',
+    ]);
     expect(await ruleKinds()).toEqual(RULES.map(() => 'unique'));
     expect(await snapshot()).toBe(before);
     // The restored unique index enforces the rule row by row again.
@@ -226,11 +231,52 @@ describe('migrations', () => {
     ).rejects.toThrow(/body_weight_logs_user_date_key/);
 
     const up = await migrate({ databaseUrl: url, direction: 'up' });
-    expect(up).toEqual(['1798700009000_deferrable-unique-constraints']);
+    expect(up).toEqual([
+      '1798700009000_deferrable-unique-constraints',
+      '1798700010000_nutrition-ai-and-jobs',
+      '1798700011000_profile-sync-and-token-cleanup',
+    ]);
     expect(await ruleKinds()).toEqual(RULES.map(() => 'deferred'));
     expect(await snapshot()).toBe(before);
 
     await db.query('DELETE FROM users WHERE id = $1', [userId]);
+  });
+
+  it('migration 11 gives existing profiles the user id, and inserts without an id get it too', async () => {
+    const down = await migrate({ databaseUrl: url, direction: 'down', count: 1 });
+    expect(down).toEqual(['1798700011000_profile-sync-and-token-cleanup']);
+    const user = async () =>
+      (
+        await db.query<{ id: string }>(
+          `INSERT INTO users (email, password_hash) VALUES ($1, '$argon2id$v=19$x') RETURNING id`,
+          [`m11-${randomUUID()}@overload.test`],
+        )
+      ).rows[0]?.id ?? '';
+    const insertProfile = (userId: string) =>
+      db.query<{ id: string }>(
+        `INSERT INTO user_profile (user_id, birth_year, sex, height_inches, weight_lbs,
+           activity_level, maintenance_calories)
+         VALUES ($1, 1990, 'male', 70, 180, 'moderate', 2700) RETURNING id`,
+        [userId],
+      );
+    const before = await user();
+    // Before 11 the profile gets its own random id.
+    expect((await insertProfile(before)).rows[0]?.id).not.toBe(before);
+
+    await migrate({ databaseUrl: url, direction: 'up' });
+    const { rows } = await db.query<{ id: string }>(
+      'SELECT id FROM user_profile WHERE user_id = $1',
+      [before],
+    );
+    expect(rows[0]?.id).toBe(before);
+    const after = await user();
+    expect((await insertProfile(after)).rows[0]?.id).toBe(after);
+    // Any other id is refused.
+    await expect(
+      db.query(`UPDATE user_profile SET id = $2 WHERE user_id = $1`, [after, randomUUID()]),
+    ).rejects.toThrow(/user_profile_id_is_user_id/);
+
+    await db.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [[before, after]]);
   });
 
   it('runs down cleanly, leaving nothing behind', async () => {

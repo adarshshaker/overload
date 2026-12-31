@@ -29,6 +29,7 @@ export function createSyncRoutes(pool: pg.Pool): AnyRoute[] {
         'Idempotent: replaying a batch changes nothing (every result is unchanged).',
         'Server-derived fields (estimated1rm, isPr, a set’s programDayId, personal records, recommendations) are rejected as unknown fields.',
         'A change touching a row another user owns, or referencing one, fails the whole batch with 404.',
+        'user_profile is one row per user and its id must be the user’s id (400 otherwise), so edits from several devices merge per field. Its maintenanceCalories is recomputed on every write; maintenanceCalories, adaptiveMaintenanceCalories and healthDataAiConsent are rejected as unknown fields (healthDataAiConsent changes only through PUT /profile). It cannot be deleted (400).',
       ].join('\n\n'),
       auth: true,
       body: SyncPushRequestSchema,

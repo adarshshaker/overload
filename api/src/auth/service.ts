@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { type Queryable, withTransaction } from '../db.js';
 import { isPgError, PG_CHECK_VIOLATION, PG_UNIQUE_VIOLATION } from '../db/pg-errors.js';
 import { AppError } from '../errors.js';
+import { createDefaultEquipment } from '../nutrition/default-equipment.js';
 import { hashPassword, verifyPassword } from './password.js';
 import {
   type AccessTokenService,
@@ -88,6 +89,7 @@ export function createAuthService(pool: pg.Pool, tokens: AccessTokenService): Au
           }
           throw err;
         }
+        await createDefaultEquipment(client, userId);
         const { response } = await issue(client, userId, randomUUID());
         return response;
       });

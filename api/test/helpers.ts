@@ -26,6 +26,15 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     },
     dbPoolMax: 5,
     authRateLimit: { windowMs: 60_000, ipMax: 10_000, emailMax: 10_000 },
+    ai: {
+      apiKey: 'test-key-not-real',
+      model: 'test-model',
+      timeoutMs: 2_000,
+      rateLimit: { windowMs: 60_000, max: 1_000 },
+      dailyCap: 1_000,
+    },
+    exportDailyLimit: 1_000,
+    openFoodFacts: { userAgent: 'Overload/test (tests@overload.test)', timeoutMs: 2_000 },
     ...overrides,
   };
 }

@@ -111,6 +111,58 @@ Per-IP limiting only works if `TRUST_PROXY` matches the real number of reverse p
 it is `false`. **Production on Railway must set `TRUST_PROXY=1`**, otherwise every request appears
 to come from the proxy's IP and all users share one limit.
 
+The AI endpoints, barcode lookups and `DELETE /me` also have **per-user** burst limits (same
+in-memory store, same caveat). The per-user daily caps (`AI_DAILY_REQUEST_CAP`,
+`EXPORT_DAILY_LIMIT`) are counted in Postgres (`usage_counters`), so they hold across restarts
+and instances and reset at the user's local midnight.
+
+### AI food features
+
+`POST /food/label-scan` and `POST /food/estimate` call OpenAI from the server. Put
+`OPENAI_API_KEY` in `.env` (never in the app). Without it those two endpoints answer
+`503 AI_UNAVAILABLE` and everything else works. Logs record only the model, outcome, token
+counts and latency of each call, never the image, the description or the model's answer.
+Uploaded images are held in memory for the request only: never written to disk or stored.
+Neither endpoint saves a log entry: the app shows the result and, once the user confirms, saves
+it with `POST /food-logs`. They don't need the profile's `healthDataAiConsent`, which covers
+sleep and recovery data only.
+
+Try a label scan locally (with the API running and a fresh access token):
+
+```sh
+curl -s -X POST localhost:3000/food/label-scan \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -F "image=@/path/to/label.jpg"
+```
+
+## Background worker
+
+Jobs run in a separate process from the API, using [pg-boss](https://github.com/timgit/pg-boss)
+on the same database (it creates and upgrades its own `pgboss` schema on start):
+
+```sh
+pnpm --filter @overload/api dev:worker   # tsx watch, reads ../.env
+pnpm --filter @overload/api worker       # production: node dist/worker.js (after build)
+```
+
+Deploy it as its own service with the same environment as the API. Running more than one worker
+is safe: each job goes to one worker, and the 15-minute cron fires once across all of them.
+
+- **`nightly-dispatch`** (every 15 minutes, UTC): enqueues `nightly-user` for every user whose
+  local time is 04:00–04:59 (04:00 avoids the hours DST skips or repeats) and who hasn't had
+  tonight's run yet.
+- **`nightly-user`**: one user's nightly work, currently a no-op placeholder in
+  `api/src/jobs/nightly.ts`. It is idempotent: the job id is derived from (user, local date), so
+  repeated dispatches enqueue it once, and the handler records the run in `nightly_job_runs` in
+  the same transaction as its work, so a retry never repeats it. Retries: 6, with exponential
+  backoff from 30 seconds up to 30 minutes.
+
+- **`refresh-token-cleanup`** (daily at 03:30 UTC): deletes refresh tokens that expired more
+  than 7 days ago, in batches of 5,000. Idempotent; retries: 5, with exponential backoff from 1
+  minute up to 1 hour.
+
+Add nightly work inside `runNightly`'s transaction, scoped to `data.userId`.
+
 ## Tests
 
 ```sh

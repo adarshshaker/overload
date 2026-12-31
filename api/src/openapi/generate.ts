@@ -25,11 +25,17 @@ const STATUS_TEXT: Record<number, string> = {
   204: 'No Content',
   400: 'Validation error or unknown field',
   401: 'Missing, invalid or expired access token (or credentials)',
+  403: 'Wrong password',
   404: 'Not found, or owned by another user',
   409: 'Conflict',
-  413: 'Request body too large',
+  413: 'Request body or file too large',
+  415: 'Unsupported file type',
+  422: 'Unusable result (unreadable label, implausible values)',
   429: 'Rate limited',
   500: 'Internal error',
+  502: 'Upstream service failed',
+  503: 'Service unavailable or not configured',
+  504: 'Upstream service timed out',
 };
 
 function statusText(status: number): string {
@@ -61,8 +67,12 @@ function parameters(schema: z.ZodType | undefined, where: 'path' | 'query'): Par
   });
 }
 
+function successStatus(route: AnyRoute): number {
+  return route.status ?? (route.response === null && !route.streamed ? 204 : 200);
+}
+
 function statuses(route: AnyRoute): number[] {
-  const success = route.status ?? (route.response === null ? 204 : 200);
+  const success = successStatus(route);
   const errors = new Set([400, ...(route.auth ? [401] : []), ...(route.errors ?? []), 500]);
   if (route.path.startsWith('/auth/')) {
     errors.add(429);
@@ -99,8 +109,14 @@ export function buildOpenApi(routes: AnyRoute[]): JsonSchema {
   for (const route of routes) {
     const responses: Record<string, unknown> = {};
     const [success = 200, ...errors] = statuses(route);
-    responses[String(success)] =
-      route.response === null
+    responses[String(success)] = route.streamed
+      ? {
+          description: route.streamed.description,
+          content: {
+            [route.streamed.contentType]: { schema: { type: 'string', format: 'binary' } },
+          },
+        }
+      : route.response === null
         ? { description: statusText(success) }
         : {
             description: statusText(success),
@@ -121,7 +137,22 @@ export function buildOpenApi(routes: AnyRoute[]): JsonSchema {
     };
     if (route.description !== undefined) op.description = route.description;
     if (route.auth) op.security = [{ bearerAuth: [] }];
-    if (route.body) {
+    if (route.upload) {
+      op.requestBody = {
+        required: true,
+        description: route.upload.description,
+        content: {
+          'multipart/form-data': {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              required: [route.upload.field],
+              properties: { [route.upload.field]: { type: 'string', format: 'binary' } },
+            },
+          },
+        },
+      };
+    } else if (route.body) {
       op.requestBody = {
         required: true,
         content: { 'application/json': { schema: toJson(route.body, 'input') } },
@@ -187,6 +218,10 @@ function render(s: JsonSchema, depth: number): string {
     if (nonNull.length === 1 && nonNull[0]) return `${render(nonNull[0], depth)}${nullable}`;
     return `${nonNull.map((v) => `\n${pad}  | ${render(v, depth + 1)}`).join('')}${nullable ? `\n${pad}  | null` : ''}`;
   }
+  // A simple nullable is emitted as a type list, e.g. { type: ['string', 'null'] }.
+  if (Array.isArray(s.type)) {
+    return (s.type as string[]).map((type) => render({ ...s, type }, depth)).join(' | ');
+  }
   if (s.const !== undefined) return JSON.stringify(s.const);
   if (Array.isArray(s.enum)) return s.enum.map((v) => JSON.stringify(v)).join(' | ');
   switch (s.type) {
@@ -238,6 +273,7 @@ export function buildMarkdown(routes: AnyRoute[]): string {
     '- **Ownership:** anything that is missing or belongs to another user is `404 NOT_FOUND`.',
     '- **Lists** are cursor-paginated: pass `nextCursor` back as `cursor` until it is `null`.',
     '- **Units:** weights in lbs; `localDate` is `YYYY-MM-DD` in the user’s time zone; instants are ISO 8601 UTC.',
+    '- **AI and consent:** the AI food endpoints (`POST /food/label-scan`, `POST /food/estimate`) do not need `healthDataAiConsent`: they send only the photo or description the user submits for that request. `healthDataAiConsent` covers sleep and recovery data, which no AI feature may use without it. It changes only through `PUT /profile`, never through sync.',
     '',
     '## Errors',
     '',
@@ -276,10 +312,20 @@ export function buildMarkdown(routes: AnyRoute[]): string {
         }
         out.push('');
       }
-      if (route.body)
+      if (route.upload) {
+        out.push(
+          `Request body: \`multipart/form-data\` with one file in the \`${route.upload.field}\` field and no other fields. ${route.upload.description}`,
+          '',
+        );
+      } else if (route.body)
         out.push('Request body:', '', '```ts', render(toJson(route.body, 'input'), 0), '```', '');
       const [success = 200, ...errors] = statuses(route);
-      if (route.response === null) {
+      if (route.streamed) {
+        out.push(
+          `Response \`${success}\`: \`${route.streamed.contentType}\`. ${route.streamed.description}`,
+          '',
+        );
+      } else if (route.response === null) {
         out.push(`Response: \`${success} ${statusText(success)}\`, no body.`, '');
       } else {
         out.push(

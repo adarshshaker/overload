@@ -9,6 +9,19 @@ export const ClientIdSchema = z.uuid({ version: 'v7' });
 /** A local calendar date, 'YYYY-MM-DD'. */
 export const LocalDateSchema = z.iso.date();
 
+/** Inclusive local-date range query params. Pair with checkRange. */
+export const DateRangeShape = { from: LocalDateSchema, to: LocalDateSchema };
+export const MAX_RANGE_DAYS = 366;
+
+/** Inclusive date range checks: from <= to, at most 366 days. */
+export function checkRange(q: { from: string; to: string }, ctx: z.core.$RefinementCtx): void {
+  if (q.from > q.to) {
+    ctx.addIssue({ code: 'custom', message: 'from must not be after to', path: ['from'] });
+  } else if ((Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 > MAX_RANGE_DAYS) {
+    ctx.addIssue({ code: 'custom', message: 'The range may span at most 366 days', path: ['to'] });
+  }
+}
+
 /** An instant, ISO 8601 with an offset or Z. Responses always use UTC ('...Z'). */
 export const DateTimeSchema = z.iso.datetime({ offset: true });
 

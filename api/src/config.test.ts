@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { loadConfig } from './config.js';
+import { loadConfig, loadWorkerConfig } from './config.js';
 
 const validEnv = {
   DATABASE_URL: 'postgres://overload:secret-password@localhost:5432/overload',
@@ -29,7 +29,36 @@ describe('loadConfig', () => {
       },
       dbPoolMax: 10,
       authRateLimit: { windowMs: 900_000, ipMax: 30, emailMax: 5 },
+      ai: {
+        apiKey: undefined,
+        model: 'gpt-5.4-mini',
+        timeoutMs: 30_000,
+        rateLimit: { windowMs: 60_000, max: 6 },
+        dailyCap: 50,
+      },
+      exportDailyLimit: 3,
+      openFoodFacts: { userAgent: 'Overload/0.0.0', timeoutMs: 5_000 },
     });
+  });
+
+  it('treats an empty OPENAI_API_KEY as not configured, and builds the Open Food Facts User-Agent', () => {
+    const result = loadConfig({
+      ...validEnv,
+      OPENAI_API_KEY: '',
+      OPEN_FOOD_FACTS_CONTACT: 'ops@example.com',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.ai.apiKey).toBeUndefined();
+    expect(result.config.openFoodFacts.userAgent).toBe('Overload/0.0.0 (ops@example.com)');
+  });
+
+  it('rejects an Open Food Facts contact that would break the User-Agent header', () => {
+    const result = loadConfig({ ...validEnv, OPEN_FOOD_FACTS_CONTACT: 'a)\r\nX-Evil: 1' });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.join('\n')).toContain('OPEN_FOOD_FACTS_CONTACT');
+    expect(result.errors.join('\n')).not.toContain('X-Evil');
   });
 
   it('reports every missing required variable by name', () => {
@@ -103,5 +132,24 @@ describe('loadConfig', () => {
       expect(trustProxy('true')).toBe('invalid');
       expect(trustProxy('10.0.0.0/8')).toBe('invalid');
     });
+  });
+});
+
+describe('loadWorkerConfig', () => {
+  it('needs only the database URL: no JWT secret, AI key or CORS origins', () => {
+    const result = loadWorkerConfig({ DATABASE_URL: validEnv.DATABASE_URL });
+    expect(result).toEqual({
+      ok: true,
+      config: {
+        nodeEnv: 'development',
+        logLevel: 'info',
+        databaseUrl: validEnv.DATABASE_URL,
+        dbPoolMax: 10,
+      },
+    });
+  });
+
+  it('names a missing DATABASE_URL', () => {
+    expect(loadWorkerConfig({})).toEqual({ ok: false, errors: ['DATABASE_URL is required'] });
   });
 });
