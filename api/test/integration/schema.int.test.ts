@@ -87,6 +87,56 @@ describe('schema behaviour', () => {
     await expect(createExercise(pool, userId, 'BENCH PRESS')).resolves.toBeTruthy();
   });
 
+  it('checks per-user uniqueness at commit: swaps pass, real duplicates fail', async () => {
+    const userId = await createUser(pool);
+    const a = await createExercise(pool, userId, 'Bench Press');
+    const b = await createExercise(pool, userId, 'Squat');
+    // One statement trading the two names: a row-by-row unique index would reject it.
+    await pool.query(
+      `UPDATE exercises SET name = CASE id WHEN $1::uuid THEN 'Squat' ELSE 'Bench Press' END
+       WHERE id = ANY($2::uuid[])`,
+      [a, [a, b]],
+    );
+    const { rows } = await pool.query<{ id: string; name: string }>(
+      'SELECT id, name FROM exercises WHERE user_id = $1 ORDER BY name',
+      [userId],
+    );
+    expect(rows).toEqual([
+      { id: b, name: 'Bench Press' },
+      { id: a, name: 'Squat' },
+    ]);
+
+    // A transient duplicate inside a transaction is fine if it's gone by commit...
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO body_weight_logs (user_id, local_date, weight_lbs) VALUES ($1, '2026-12-01', 180)`,
+        [userId],
+      );
+      await client.query(
+        `INSERT INTO body_weight_logs (user_id, local_date, weight_lbs) VALUES ($1, '2026-12-01', 181)`,
+        [userId],
+      );
+      await client.query(
+        `UPDATE body_weight_logs SET local_date = '2026-12-02' WHERE user_id = $1 AND weight_lbs = 181`,
+        [userId],
+      );
+      await client.query('COMMIT');
+
+      // ...but a duplicate still there at commit is rejected.
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO body_weight_logs (user_id, local_date, weight_lbs) VALUES ($1, '2026-12-01', 182)`,
+        [userId],
+      );
+      await expect(client.query('COMMIT')).rejects.toThrow(/body_weight_logs_user_date_key/);
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+    }
+  });
+
   it("rejects a row that points at another user's parent row", async () => {
     const alice = await createUser(pool);
     const bob = await createUser(pool);

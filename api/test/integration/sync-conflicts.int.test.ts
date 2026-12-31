@@ -259,6 +259,101 @@ describe('sync: unique conflicts never block a push', () => {
     });
   });
 
+  describe('rows trading unique keys within one batch (checked at commit)', () => {
+    /** Each device creates one row; then device A swaps their keys in a single push. */
+    async function swap(
+      table: SyncChange['table'],
+      first: Record<string, unknown>,
+      second: Record<string, unknown>,
+      key: string,
+    ) {
+      const { a, b } = await twoDevices();
+      const idA = uuidv7();
+      const idB = uuidv7();
+      await a.push([upsert(table, idA, first, at(1))]);
+      await b.push([upsert(table, idB, second, at(2))]);
+      await a.pull();
+      await b.pull();
+
+      const keyOf = (fields: Record<string, unknown>) => new Map(Object.entries(fields)).get(key);
+      const res = await a.push([
+        upsert(table, idA, { [key]: keyOf(second) }, at(30)),
+        upsert(table, idB, { [key]: keyOf(first) }, at(30)),
+      ]);
+      expect(res.results.map((r) => r.status)).toEqual(['applied', 'applied']);
+      await expectConverged(a, b);
+      const rows = new Map(b.live(table).map((r) => [r.id, r]));
+      expect(rows.size).toBe(2);
+      return { a, b, rows, idA, idB };
+    }
+
+    it('swaps the dates of two weigh-ins', async () => {
+      const { rows, idA, idB } = await swap(
+        'body_weight_logs',
+        { localDate: '2026-12-01', weightLbs: 181 },
+        { localDate: '2026-12-02', weightLbs: 180 },
+        'localDate',
+      );
+      expect(rows.get(idA)).toMatchObject({ localDate: '2026-12-02', weightLbs: 181 });
+      expect(rows.get(idB)).toMatchObject({ localDate: '2026-12-01', weightLbs: 180 });
+    });
+
+    it('swaps the dates of two sleep logs from the same source', async () => {
+      const night = (localDate: string, durationMinutes: number) => ({
+        localDate,
+        sleepStart: `${localDate}T00:00:00.000Z`,
+        sleepEnd: `${localDate}T07:00:00.000Z`,
+        durationMinutes,
+        source: 'manual',
+      });
+      const { rows, idA, idB } = await swap(
+        'sleep_logs',
+        night('2026-12-01', 420),
+        night('2026-12-02', 450),
+        'localDate',
+      );
+      expect(rows.get(idA)).toMatchObject({ localDate: '2026-12-02', durationMinutes: 420 });
+      expect(rows.get(idB)).toMatchObject({ localDate: '2026-12-01', durationMinutes: 450 });
+    });
+
+    it('swaps the names of two exercises without renaming either', async () => {
+      const { a, rows, idA, idB } = await swap(
+        'exercises',
+        exercise('Bench Press'),
+        exercise('Squat'),
+        'name',
+      );
+      expect(rows.get(idA)?.name).toBe('Squat');
+      expect(rows.get(idB)?.name).toBe('Bench Press');
+      // Replaying the swap changes nothing.
+      const replay = await a.push([
+        upsert('exercises', idA, { name: 'Squat' }, at(30)),
+        upsert('exercises', idB, { name: 'Bench Press' }, at(30)),
+      ]);
+      expect(replay.results.map((r) => r.status)).toEqual(['unchanged', 'unchanged']);
+    });
+
+    it('hands the active flag from one program to another in one batch', async () => {
+      const { a, b } = await twoDevices();
+      const p1 = uuidv7();
+      const p2 = uuidv7();
+      await a.push([
+        upsert('programs', p1, { name: 'P1', isActive: true }, at(1)),
+        upsert('programs', p2, { name: 'P2', isActive: false }, at(1)),
+      ]);
+      // Activation listed before the deactivation.
+      await b.push([
+        upsert('programs', p2, { isActive: true }, at(30)),
+        upsert('programs', p1, { isActive: false }, at(30)),
+      ]);
+      await expectConverged(a, b);
+      expect(Object.fromEntries(a.live('programs').map((p) => [p.id, p.isActive]))).toEqual({
+        [p1]: false,
+        [p2]: true,
+      });
+    });
+  });
+
   describe('one active program: the most recent activation wins', () => {
     it('keeps the newer activation when the older one is pushed later', async () => {
       const { a, b } = await twoDevices();

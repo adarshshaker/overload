@@ -5,6 +5,7 @@ import { recomputePersonalRecords } from '../db/queries/personal-records.js';
 import {
   isPgError,
   PG_CHECK_VIOLATION,
+  PG_EXCLUSION_VIOLATION,
   PG_FOREIGN_KEY_VIOLATION,
   PG_NOT_NULL_VIOLATION,
   PG_UNIQUE_VIOLATION,
@@ -209,7 +210,7 @@ const UNIQUE_MESSAGES: Record<string, string> = {
 };
 
 function mapWriteError(err: unknown): never {
-  if (isPgError(err, PG_UNIQUE_VIOLATION)) {
+  if (isPgError(err, PG_UNIQUE_VIOLATION) || isPgError(err, PG_EXCLUSION_VIOLATION)) {
     const constraint = err.constraint ?? '';
     // A primary key clash means another user's row has this id: don't reveal it.
     if (constraint.endsWith('_pkey')) throw notFound();
@@ -407,29 +408,13 @@ export async function applyChanges(
       await resolveUniqueConflicts(client, userId, table, rowsById, receivedAt, uniqueConflicts);
     }
 
-    // Write rows that give up a unique key first, so the index never sees two holders at once:
-    // newly deleted or deactivated rows, then rows whose key changed, then inserts, then the rest.
-    const keyColumns = new Set([
-      'is_active',
-      ...(UNIQUE_RULES.get(table)?.columns.map((c) => c.name) ?? []),
-    ]);
-    const freesKey = (row: RowState) =>
-      (row.deletedAt !== null && row.originalDeletedAt === null) ||
-      (row.original.get('is_active') === true && row.values.get('is_active') === false);
-    const keyChanged = (row: RowState) =>
-      [...keyColumns].some(
-        (c) => !sameValue(row.values.get(c) ?? null, row.original.get(c) ?? null),
-      );
-    const freeing: RowState[] = [];
-    const moving: RowState[] = [];
+    // The unique rules are deferred constraints (checked at the end of the batch, below), so
+    // rows can trade keys within a batch in any write order.
     const inserts: RowState[] = [];
     const updates: RowState[] = [];
     for (const row of rowsById.values()) {
       if (!row.dirty) continue;
-      if (!row.inDb) inserts.push(row);
-      else if (freesKey(row)) freeing.push(row);
-      else if (keyChanged(row)) moving.push(row);
-      else updates.push(row);
+      (row.inDb ? updates : inserts).push(row);
     }
     for (const row of inserts) {
       for (const column of sql.columns) {
@@ -451,11 +436,6 @@ export async function applyChanges(
       field_timestamps: Object.fromEntries(row.stamps),
     });
     try {
-      for (const batch of [freeing, moving]) {
-        if (batch.length > 0) {
-          await client.query(sql.update, [userId, JSON.stringify(batch.map(toJson))]);
-        }
-      }
       if (inserts.length > 0) {
         await client.query(sql.insert, [userId, JSON.stringify(inserts.map(toJson))]);
       }
@@ -468,6 +448,14 @@ export async function applyChanges(
   }
 
   await afterWrite(client, userId, state, receivedAt);
+
+  // Run the deferred uniqueness checks now, on the final state of the batch, so a violation
+  // maps to a 409 here instead of surfacing as an error from COMMIT.
+  try {
+    await client.query('SET CONSTRAINTS ALL IMMEDIATE');
+  } catch (err) {
+    mapWriteError(err);
+  }
   return changes.map((_change, index) => statuses.get(index) ?? 'unchanged');
 }
 
