@@ -44,6 +44,41 @@ Both use the `pgvector/pgvector` Postgres 16 image and bind to `127.0.0.1` only.
 **Port already in use?** If you already run Postgres locally (Homebrew, Postgres.app), port 5432
 is taken. Set `POSTGRES_PORT=5434` in `.env` and change the port in `DATABASE_URL` to match.
 
+### Migrations
+
+Versioned migrations live in `api/migrations` and run with node-pg-migrate. Most are plain SQL;
+the pgvector one is TypeScript because it reads `EMBEDDING_DIMENSIONS`.
+
+```sh
+pnpm db:migrate               # apply all pending migrations to DATABASE_URL
+pnpm db:migrate down          # roll back the latest migration
+pnpm db:migrate down all      # roll back everything
+pnpm --filter @overload/api db:migrate:create add-something   # new SQL migration file
+```
+
+Rules: every schema change is a **new** migration with both `-- Up Migration` and
+`-- Down Migration` sections. Never edit a migration that has been applied anywhere shared.
+
+Schema conventions, enforced by `api/test/integration/migrations.int.test.ts`:
+
+- Every user-owned table has `id`, `user_id` (cascading to `users`), `created_at`, `updated_at`,
+  `deleted_at` and `sync_version`, plus the `<table>_stamp_sync` trigger and a
+  `(user_id, sync_version)` index. Add them with `SELECT attach_sync_columns('<table>')`.
+- Child tables reference parents with a composite foreign key `(parent_id, user_id)`, so a row
+  can never point at another user's data.
+- Every foreign key has an index that leads with its selective column.
+
+### Demo data
+
+```sh
+pnpm db:seed                          # demo@overload.test, password from SEED_DEMO_PASSWORD
+pnpm db:seed --background-users 200   # plus 200 bulk users, for realistic query plans
+```
+
+The seed creates 12 weeks of training (an upper/lower split with progression and PRs), food, water,
+body weight, sleep and recovery data, ending on the last completed Sunday. Re-running it replaces
+the demo user. It refuses to run with `NODE_ENV=production`.
+
 ## API
 
 ```sh
