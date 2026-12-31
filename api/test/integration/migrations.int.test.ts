@@ -5,6 +5,9 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 
 import { migrate } from '../../src/db/migrate.js';
 
+/** Files in api/migrations. Update when adding a migration. */
+const MIGRATION_COUNT = 9;
+
 /** Every table that holds a user's data and syncs to devices. */
 const SYNCED_TABLES = [
   'user_profile',
@@ -67,7 +70,7 @@ describe('migrations', () => {
 
   it('runs up cleanly on an empty database', async () => {
     const ran = await migrate({ databaseUrl: url, direction: 'up' });
-    expect(ran).toHaveLength(6);
+    expect(ran).toHaveLength(MIGRATION_COUNT);
     const { tables, extensions } = await objectCounts();
     expect(tables).toEqual(
       expect.arrayContaining([...SYNCED_TABLES, 'users', 'refresh_tokens', 'pubmed_chunks']),
@@ -87,7 +90,7 @@ describe('migrations', () => {
               ARRAY(SELECT c.column_name || ':' || c.data_type || ':' || c.is_nullable
                     FROM information_schema.columns c
                     WHERE c.table_schema = 'public' AND c.table_name = t.table_name
-                      AND c.column_name IN ('id', 'user_id', 'created_at', 'updated_at', 'deleted_at', 'sync_version')
+                      AND c.column_name IN ('id', 'user_id', 'created_at', 'updated_at', 'deleted_at', 'sync_version', 'field_timestamps')
                     ORDER BY c.column_name) AS columns,
               EXISTS (SELECT 1 FROM pg_trigger tg
                       WHERE tg.tgrelid = t.table_name::regclass AND tg.tgname = t.table_name || '_stamp_sync') AS has_trigger,
@@ -104,6 +107,7 @@ describe('migrations', () => {
       expect(row.columns, row.table_name).toEqual([
         'created_at:timestamp with time zone:NO',
         'deleted_at:timestamp with time zone:YES',
+        'field_timestamps:jsonb:NO',
         'id:uuid:NO',
         'sync_version:bigint:NO',
         'updated_at:timestamp with time zone:NO',
@@ -143,9 +147,95 @@ describe('migrations', () => {
     expect(rows).toEqual([]);
   });
 
+  it('rolls migration 9 back to unique indexes and forward again, keeping data', async () => {
+    const RULES = [
+      ['exercises', 'exercises_user_name_key'],
+      ['programs', 'programs_one_active_per_user'],
+      ['user_equipment', 'user_equipment_user_type_key'],
+      ['body_weight_logs', 'body_weight_logs_user_date_key'],
+      ['sleep_logs', 'sleep_logs_user_date_source_key'],
+    ] as const;
+
+    /** For each rule: 'deferred' (exclusion constraint), 'unique' (unique index) or 'missing'. */
+    async function ruleKinds(): Promise<string[]> {
+      const { rows } = await db.query<{ kind: string }>(
+        `SELECT CASE
+                  WHEN EXISTS (SELECT 1 FROM pg_constraint c
+                               WHERE c.conname = r.name AND c.contype = 'x'
+                                 AND c.condeferrable AND c.condeferred) THEN 'deferred'
+                  WHEN EXISTS (SELECT 1 FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid
+                               WHERE ic.relname = r.name AND i.indisunique
+                                 AND i.indpred IS NOT NULL) THEN 'unique'
+                  ELSE 'missing'
+                END AS kind
+         FROM unnest($1::text[]) WITH ORDINALITY AS r (name, n)
+         ORDER BY r.n`,
+        [RULES.map(([, name]) => name)],
+      );
+      return rows.map((r) => r.kind);
+    }
+
+    // Data that both forms must accept: live rows, soft-deleted duplicates, swapped keys.
+    const { rows } = await db.query<{ id: string }>(
+      `INSERT INTO users (email, password_hash) VALUES ('m9@overload.test', '$argon2id$v=19$x')
+       RETURNING id`,
+    );
+    const userId = rows[0]?.id ?? '';
+    await db.query(
+      `INSERT INTO exercises (user_id, name, equipment_type, movement_pattern, muscle_group, deleted_at)
+       VALUES ($1, 'Bench', 'barbell', 'bilateral', 'chest', NULL),
+              ($1, 'bench', 'barbell', 'bilateral', 'chest', now())`,
+      [userId],
+    );
+    await db.query(
+      `INSERT INTO body_weight_logs (user_id, local_date, weight_lbs, deleted_at)
+       VALUES ($1, '2026-12-01', 180, NULL), ($1, '2026-12-02', 181, NULL),
+              ($1, '2026-12-01', 182, now())`,
+      [userId],
+    );
+    await db.query(
+      `UPDATE body_weight_logs SET local_date = CASE local_date WHEN '2026-12-01' THEN '2026-12-02'::date ELSE '2026-12-01'::date END
+       WHERE user_id = $1 AND deleted_at IS NULL`,
+      [userId],
+    );
+    const snapshot = async () =>
+      (
+        await db.query<{ t: string }>(
+          `SELECT string_agg(x, ',' ORDER BY x) AS t FROM (
+             SELECT name || ':' || (deleted_at IS NULL) AS x FROM exercises WHERE user_id = $1
+             UNION ALL
+             SELECT local_date::text || ':' || weight_lbs || ':' || (deleted_at IS NULL)
+             FROM body_weight_logs WHERE user_id = $1) s`,
+          [userId],
+        )
+      ).rows[0]?.t;
+    const before = await snapshot();
+
+    expect(await ruleKinds()).toEqual(RULES.map(() => 'deferred'));
+
+    const down = await migrate({ databaseUrl: url, direction: 'down', count: 1 });
+    expect(down).toEqual(['1798700009000_deferrable-unique-constraints']);
+    expect(await ruleKinds()).toEqual(RULES.map(() => 'unique'));
+    expect(await snapshot()).toBe(before);
+    // The restored unique index enforces the rule row by row again.
+    await expect(
+      db.query(
+        `INSERT INTO body_weight_logs (user_id, local_date, weight_lbs) VALUES ($1, '2026-12-01', 1000)`,
+        [userId],
+      ),
+    ).rejects.toThrow(/body_weight_logs_user_date_key/);
+
+    const up = await migrate({ databaseUrl: url, direction: 'up' });
+    expect(up).toEqual(['1798700009000_deferrable-unique-constraints']);
+    expect(await ruleKinds()).toEqual(RULES.map(() => 'deferred'));
+    expect(await snapshot()).toBe(before);
+
+    await db.query('DELETE FROM users WHERE id = $1', [userId]);
+  });
+
   it('runs down cleanly, leaving nothing behind', async () => {
     const ran = await migrate({ databaseUrl: url, direction: 'down', count: Infinity });
-    expect(ran).toHaveLength(6);
+    expect(ran).toHaveLength(MIGRATION_COUNT);
     const { tables, functions, extensions } = await objectCounts();
     expect(tables).toEqual(['pgmigrations']);
     expect(functions).toBe(0);
@@ -154,6 +244,6 @@ describe('migrations', () => {
 
   it('runs up again after a full down', async () => {
     const ran = await migrate({ databaseUrl: url, direction: 'up' });
-    expect(ran).toHaveLength(6);
+    expect(ran).toHaveLength(MIGRATION_COUNT);
   });
 });

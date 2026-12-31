@@ -17,7 +17,7 @@ const { config } = result;
 const logger = createLogger(config);
 const pool = createPool(config, logger);
 
-const app = createApp({ config, db: pool, logger });
+const app = createApp({ config, pool, logger });
 const server = app.listen(config.port, () => {
   logger.info({ port: config.port }, 'api listening');
 });

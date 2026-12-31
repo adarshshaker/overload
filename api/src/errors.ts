@@ -8,14 +8,26 @@ export class AppError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    /** Field-level problems for validation errors. Never include input values. */
+    readonly issues?: ErrorIssue[],
   ) {
     super(message);
     this.name = 'AppError';
   }
 }
 
+export interface ErrorIssue {
+  path: string;
+  message: string;
+}
+
 export interface ErrorBody {
-  error: { code: string; message: string; stack?: string };
+  error: { code: string; message: string; issues?: ErrorIssue[]; stack?: string };
+}
+
+/** The 404 used for anything missing or owned by someone else: the two are indistinguishable. */
+export function notFound(what = 'Resource'): AppError {
+  return new AppError(404, 'NOT_FOUND', `${what} not found`);
 }
 
 interface HttpErrorLike {
@@ -23,9 +35,16 @@ interface HttpErrorLike {
   type?: unknown;
 }
 
-function classify(err: unknown): { status: number; code: string; message: string } {
+interface Classified {
+  status: number;
+  code: string;
+  message: string;
+  issues?: ErrorIssue[] | undefined;
+}
+
+function classify(err: unknown): Classified {
   if (err instanceof AppError) {
-    return { status: err.status, code: err.code, message: err.message };
+    return { status: err.status, code: err.code, message: err.message, issues: err.issues };
   }
 
   // Errors raised by Express's body parser carry `type` and `status`.
@@ -60,12 +79,13 @@ export function createErrorHandler(config: Pick<Config, 'nodeEnv'>): ErrorReques
       return;
     }
 
-    const { status, code, message } = classify(err);
+    const { status, code, message, issues } = classify(err);
     if (status >= 500) {
       req.log.error({ err }, 'unhandled error');
     }
 
     const body: ErrorBody = { error: { code, message } };
+    if (issues !== undefined) body.error.issues = issues;
     if (exposeStack && status >= 500 && err instanceof Error && err.stack !== undefined) {
       body.error.stack = err.stack;
     }

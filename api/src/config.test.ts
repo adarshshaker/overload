@@ -5,6 +5,8 @@ import { loadConfig } from './config.js';
 const validEnv = {
   DATABASE_URL: 'postgres://overload:secret-password@localhost:5432/overload',
   CORS_ORIGINS: 'http://localhost:8081, https://app.example.com',
+  // 32 bytes of 0x01, base64. Test-only value.
+  JWT_SECRET: Buffer.alloc(32, 1).toString('base64'),
 };
 
 describe('loadConfig', () => {
@@ -20,6 +22,13 @@ describe('loadConfig', () => {
       corsOrigins: ['http://localhost:8081', 'https://app.example.com'],
       rateLimit: { windowMs: 900_000, max: 300 },
       trustProxy: false,
+      jwt: {
+        secret: new Uint8Array(Buffer.alloc(32, 1)),
+        issuer: 'overload-api',
+        audience: 'overload-app',
+      },
+      dbPoolMax: 10,
+      authRateLimit: { windowMs: 900_000, ipMax: 30, emailMax: 5 },
     });
   });
 
@@ -31,6 +40,7 @@ describe('loadConfig', () => {
       expect.arrayContaining([
         expect.stringMatching(/^DATABASE_URL is required/),
         expect.stringMatching(/^CORS_ORIGINS is required/),
+        expect.stringMatching(/^JWT_SECRET is required/),
       ]),
     );
   });
@@ -61,6 +71,15 @@ describe('loadConfig', () => {
     for (const bad of ['https://app.example.com/', 'app.example.com', 'ftp://x.example.com']) {
       expect(loadConfig({ ...validEnv, CORS_ORIGINS: bad }).ok, bad).toBe(false);
     }
+  });
+
+  it('rejects a JWT_SECRET shorter than 32 bytes without echoing it', () => {
+    const short = Buffer.alloc(16, 7).toString('base64');
+    const result = loadConfig({ ...validEnv, JWT_SECRET: short });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors.join('\n')).toMatch(/JWT_SECRET must decode to at least 32 bytes/);
+    expect(result.errors.join('\n')).not.toContain(short);
   });
 
   describe('TRUST_PROXY', () => {

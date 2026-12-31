@@ -1,6 +1,7 @@
 import { Writable } from 'node:stream';
 
 import type { Express } from 'express';
+import pg from 'pg';
 
 import { createApp } from '../src/app.js';
 import type { Config } from '../src/config.js';
@@ -18,6 +19,13 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     corsOrigins: [ALLOWED_ORIGIN],
     rateLimit: { windowMs: 60_000, max: 1_000 },
     trustProxy: false,
+    jwt: {
+      secret: new Uint8Array(Buffer.alloc(32, 7)),
+      issuer: 'overload-api-test',
+      audience: 'overload-app-test',
+    },
+    dbPoolMax: 5,
+    authRateLimit: { windowMs: 60_000, ipMax: 10_000, emailMax: 10_000 },
     ...overrides,
   };
 }
@@ -47,5 +55,7 @@ export function makeApp(
   const logger = options.logStream
     ? createLogger({ ...config, logLevel: 'info' }, options.logStream)
     : createLogger(config);
-  return createApp({ config, db: options.db ?? healthyDb, logger });
+  // pg.Pool connects lazily: unit tests that never reach a route's query never touch it.
+  const pool = new pg.Pool({ connectionString: config.databaseUrl });
+  return createApp({ config, pool, db: options.db ?? healthyDb, logger });
 }

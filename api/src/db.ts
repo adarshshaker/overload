@@ -34,10 +34,17 @@ export function createTypeOverrides(): pg.TypeOverrides {
   return types;
 }
 
-export function createPool(config: Pick<Config, 'databaseUrl'>, logger: Logger): pg.Pool {
+/** Server-side limit for any single statement. Runaway queries fail instead of piling up. */
+export const STATEMENT_TIMEOUT_MS = 5_000;
+
+export function createPool(
+  config: Pick<Config, 'databaseUrl'> & Partial<Pick<Config, 'dbPoolMax'>>,
+  logger: Logger,
+): pg.Pool {
   const pool = new pg.Pool({
     connectionString: config.databaseUrl,
-    max: 10,
+    max: config.dbPoolMax ?? 10,
+    statement_timeout: STATEMENT_TIMEOUT_MS,
     connectionTimeoutMillis: 2_000,
     idleTimeoutMillis: 30_000,
     types: createTypeOverrides(),
@@ -49,6 +56,24 @@ export function createPool(config: Pick<Config, 'databaseUrl'>, logger: Logger):
     logger.error({ err }, 'idle database client error');
   });
   return pool;
+}
+
+/**
+ * Runs fn in a transaction that first takes the user's write lock (a transaction-scoped advisory
+ * lock keyed by the user id). Every write to a user's synced rows goes through here, and
+ * /sync/pull takes the same lock in shared mode, so a pull never runs while one of the user's
+ * write transactions is in flight. Without it, a transaction holding a lower sync_version could
+ * commit after a pull had already returned a higher one, and the client would never see it.
+ */
+export async function withUserTransaction<T>(
+  pool: pg.Pool,
+  userId: string,
+  fn: (client: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  return withTransaction(pool, async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [userId]);
+    return fn(client);
+  });
 }
 
 /** Runs fn inside BEGIN/COMMIT on one client, rolling back if it throws. */
