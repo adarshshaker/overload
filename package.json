@@ -13,6 +13,8 @@
     "lint": "eslint . --max-warnings 0 && prettier --check .",
     "test": "pnpm -r test",
     "test:integration": "pnpm -r --if-present test:integration",
+    "db:migrate": "pnpm --filter @overload/api db:migrate",
+    "db:seed": "pnpm --filter @overload/api db:seed",
     "format": "prettier --write .",
     "prepare": "lefthook install"
   },
