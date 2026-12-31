@@ -5,6 +5,13 @@ updates:
     schedule:
       interval: weekly
     versioning-strategy: increase
+    ignore:
+      # typescript-eslint 8.x supports typescript <6.1.0. Remove once it supports TS 7.
+      - dependency-name: typescript
+        versions: ['>=6.1.0']
+      # Types must match the Node major in .nvmrc (24). Bump together with Node.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
