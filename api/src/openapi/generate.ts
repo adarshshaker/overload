@@ -219,6 +219,11 @@ function render(s: JsonSchema, depth: number): string {
   }
 }
 
+/** Text safe inside a Markdown table cell: backslashes first, then pipes, on one line. */
+export function tableCell(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n\s*/g, ' ');
+}
+
 export function buildMarkdown(routes: AnyRoute[]): string {
   const out: string[] = [
     '# Overload API',
@@ -266,7 +271,7 @@ export function buildMarkdown(routes: AnyRoute[]): string {
       if (params.length > 0) {
         out.push('| Parameter | In | Required | Type |', '| --- | --- | --- | --- |');
         for (const p of params) {
-          const type = render(p.schema, 0).replace(/\|/g, '\\|').replace(/\n\s*/g, ' ');
+          const type = tableCell(render(p.schema, 0));
           out.push(`| \`${p.name}\` | ${p.in} | ${p.required ? 'yes' : 'no'} | ${type} |`);
         }
         out.push('');

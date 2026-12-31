@@ -262,6 +262,10 @@ export async function seedDemo(
   const rand = createRandom(20261231);
 
   return withTransaction(pool, async (client) => {
+    // The pool's 5-second statement timeout guards the API's request path. The seed is a
+    // one-off bulk load (thousands of rows per statement with background users), so it lifts
+    // the limit for its own transaction only.
+    await client.query("SET LOCAL statement_timeout = '5min'");
     await client.query('DELETE FROM users WHERE email = $1', [DEMO_EMAIL]);
 
     const user = await client.query<{ id: string; today: string }>(

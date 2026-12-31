@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { DOCS_DIR, docRoutes, renderDocs } from './cli.js';
+import { tableCell } from './generate.js';
 
 describe('docs/API.md and docs/openapi.json', () => {
   const { openapi, markdown } = renderDocs();
@@ -22,5 +23,14 @@ describe('docs/API.md and docs/openapi.json', () => {
       expect(ops.has(route.method), `${route.method} ${route.path}`).toBe(true);
       expect(markdown).toContain(`### ${route.method.toUpperCase()} ${route.path}\n`);
     }
+  });
+});
+
+describe('tableCell', () => {
+  it('escapes backslashes before pipes, and joins lines', () => {
+    expect(tableCell('a | b')).toBe('a \\| b');
+    expect(tableCell('ends with \\')).toBe('ends with \\\\');
+    expect(tableCell('x\\|y')).toBe('x\\\\\\|y');
+    expect(tableCell('one\n   two')).toBe('one two');
   });
 });
