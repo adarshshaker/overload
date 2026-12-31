@@ -5,6 +5,9 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 
 import { migrate } from '../../src/db/migrate.js';
 
+/** Files in api/migrations. Update when adding a migration. */
+const MIGRATION_COUNT = 8;
+
 /** Every table that holds a user's data and syncs to devices. */
 const SYNCED_TABLES = [
   'user_profile',
@@ -67,7 +70,7 @@ describe('migrations', () => {
 
   it('runs up cleanly on an empty database', async () => {
     const ran = await migrate({ databaseUrl: url, direction: 'up' });
-    expect(ran).toHaveLength(6);
+    expect(ran).toHaveLength(MIGRATION_COUNT);
     const { tables, extensions } = await objectCounts();
     expect(tables).toEqual(
       expect.arrayContaining([...SYNCED_TABLES, 'users', 'refresh_tokens', 'pubmed_chunks']),
@@ -87,7 +90,7 @@ describe('migrations', () => {
               ARRAY(SELECT c.column_name || ':' || c.data_type || ':' || c.is_nullable
                     FROM information_schema.columns c
                     WHERE c.table_schema = 'public' AND c.table_name = t.table_name
-                      AND c.column_name IN ('id', 'user_id', 'created_at', 'updated_at', 'deleted_at', 'sync_version')
+                      AND c.column_name IN ('id', 'user_id', 'created_at', 'updated_at', 'deleted_at', 'sync_version', 'field_timestamps')
                     ORDER BY c.column_name) AS columns,
               EXISTS (SELECT 1 FROM pg_trigger tg
                       WHERE tg.tgrelid = t.table_name::regclass AND tg.tgname = t.table_name || '_stamp_sync') AS has_trigger,
@@ -104,6 +107,7 @@ describe('migrations', () => {
       expect(row.columns, row.table_name).toEqual([
         'created_at:timestamp with time zone:NO',
         'deleted_at:timestamp with time zone:YES',
+        'field_timestamps:jsonb:NO',
         'id:uuid:NO',
         'sync_version:bigint:NO',
         'updated_at:timestamp with time zone:NO',
@@ -145,7 +149,7 @@ describe('migrations', () => {
 
   it('runs down cleanly, leaving nothing behind', async () => {
     const ran = await migrate({ databaseUrl: url, direction: 'down', count: Infinity });
-    expect(ran).toHaveLength(6);
+    expect(ran).toHaveLength(MIGRATION_COUNT);
     const { tables, functions, extensions } = await objectCounts();
     expect(tables).toEqual(['pgmigrations']);
     expect(functions).toBe(0);
@@ -154,6 +158,6 @@ describe('migrations', () => {
 
   it('runs up again after a full down', async () => {
     const ran = await migrate({ databaseUrl: url, direction: 'up' });
-    expect(ran).toHaveLength(6);
+    expect(ran).toHaveLength(MIGRATION_COUNT);
   });
 });

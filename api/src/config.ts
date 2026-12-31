@@ -41,6 +41,25 @@ const configSchema = z.object({
    * address. Behind one reverse proxy (e.g. Railway) set it to `1`. Per-IP rate limiting is only
    * correct when this matches the real number of proxy hops.
    */
+  /**
+   * HMAC key for access-token JWTs (HS256), base64-encoded, at least 32 random bytes.
+   * Generate with `openssl rand -base64 48`.
+   */
+  JWT_SECRET: z
+    .string({ error: 'is required (base64, at least 32 random bytes)' })
+    .refine((value) => /^[A-Za-z0-9+/_-]+={0,2}$/.test(value), {
+      error: 'must be base64-encoded',
+    })
+    .transform((value) => Buffer.from(value, 'base64'))
+    .refine((key) => key.length >= 32, { error: 'must decode to at least 32 bytes' }),
+  JWT_ISSUER: z.string().min(1).max(200).default('overload-api'),
+  JWT_AUDIENCE: z.string().min(1).max(200).default('overload-app'),
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  /** Auth routes: requests per client IP per AUTH_RATE_LIMIT_WINDOW_MS. */
+  AUTH_RATE_LIMIT_WINDOW_MS: positiveInt(15 * 60 * 1000),
+  AUTH_RATE_LIMIT_IP_MAX: positiveInt(30),
+  /** Failed login/register attempts per email per window before a temporary lock-out. */
+  AUTH_RATE_LIMIT_EMAIL_MAX: positiveInt(5),
   TRUST_PROXY: z
     .string()
     .regex(/^(false|\d+)$/, 'must be "false" or a number of proxy hops')
@@ -56,6 +75,9 @@ export interface Config {
   corsOrigins: readonly string[];
   rateLimit: { windowMs: number; max: number };
   trustProxy: false | number;
+  jwt: { secret: Uint8Array; issuer: string; audience: string };
+  dbPoolMax: number;
+  authRateLimit: { windowMs: number; ipMax: number; emailMax: number };
 }
 
 export type ConfigResult = { ok: true; config: Config } | { ok: false; errors: string[] };
@@ -88,6 +110,17 @@ export function loadConfig(env: Record<string, string | undefined>): ConfigResul
       corsOrigins: data.CORS_ORIGINS,
       rateLimit: { windowMs: data.RATE_LIMIT_WINDOW_MS, max: data.RATE_LIMIT_MAX },
       trustProxy: data.TRUST_PROXY,
+      jwt: {
+        secret: new Uint8Array(data.JWT_SECRET),
+        issuer: data.JWT_ISSUER,
+        audience: data.JWT_AUDIENCE,
+      },
+      dbPoolMax: data.DB_POOL_MAX,
+      authRateLimit: {
+        windowMs: data.AUTH_RATE_LIMIT_WINDOW_MS,
+        ipMax: data.AUTH_RATE_LIMIT_IP_MAX,
+        emailMax: data.AUTH_RATE_LIMIT_EMAIL_MAX,
+      },
     },
   };
 }

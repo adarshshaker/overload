@@ -29,7 +29,7 @@ describe('API against a real Postgres (Testcontainers)', () => {
   function app() {
     if (!pool || !container) throw new Error('database not started');
     const config = testConfig({ databaseUrl: container.getConnectionUri() });
-    return createApp({ config, db: pool, logger: createLogger(config) });
+    return createApp({ config, pool, logger: createLogger(config) });
   }
 
   it('GET /ready returns 200 when the database is up', async () => {
