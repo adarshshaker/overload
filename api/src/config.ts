@@ -155,6 +155,12 @@ export function loadWorkerConfig(env: Record<string, string | undefined>): Worke
 
 export const APP_VERSION = '0.0.0';
 
+/**
+ * POST /food/estimate logs the midpoint of each total's low-high range plus this fraction of it
+ * (0.1 = 10%), for calories and every macro.
+ */
+export const AI_ESTIMATE_MARGIN = 0.1;
+
 /** The User-Agent Open Food Facts asks every client to send. */
 export function openFoodFactsUserAgent(contact: string): string {
   return contact === '' ? `Overload/${APP_VERSION}` : `Overload/${APP_VERSION} (${contact})`;

@@ -2,6 +2,7 @@ import type { LabelScanResult } from '@overload/shared';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 
+import { AI_ESTIMATE_MARGIN } from '../config.js';
 import { AppError } from '../errors.js';
 import { checkMacros, type MacroWarning, type Macros } from '../food/plausibility.js';
 import { cleanUntrustedText } from '../food/untrusted-text.js';
@@ -33,7 +34,8 @@ ${UNTRUSTED_INPUT_RULE}`;
 
 export const ESTIMATE_SYSTEM_PROMPT = `You estimate calories and macros from a short description of food someone ate, for a fitness app whose users are often in a calorie deficit.
 Split the meal into its items: each food and drink, plus the cooking oil, butter, dressings, sauces and toppings that are usually part of it unless the description rules them out.
-For every item give two complete sets of values: low for a modest but realistic portion, and high for a generous portion, as large as a typical restaurant or home serving gets. The app logs the high values, so the high end must never be an underestimate. When the description gives an amount, the low end is that amount and the high end rounds it up (to the next 1/4 cup, the next 10 g, the next whole piece).
+Each food appears exactly once. When you list a dish as an item (a burrito bowl, a caesar salad, a sandwich, a latte), its values already include everything in it: do not also list its ingredients, dressing, sauce, toppings or cooking fat as separate items. List a component separately only when it is not part of a dish you listed, for example butter added to toast listed as plain toast.
+For every item give two complete sets of values: low for a modest but realistic portion, and high for a generous portion, as large as a typical restaurant or home serving gets. When the description gives an amount, the low end is that amount and the high end rounds it up (to the next 1/4 cup, the next 10 g, the next whole piece).
 List each assumption you made (portion sizes, preparation, ingredients) as a short plain sentence, at most 8.
 If the description is not food or drink someone ate, set isFood to false, items to an empty list and assumptions to an empty list.
 ${UNTRUSTED_INPUT_RULE}`;
@@ -134,7 +136,8 @@ export const EstimateOutputSchema = z.strictObject({
 });
 
 export interface FoodEstimate extends Macros {
-  caloriesLow: number;
+  /** Summed low and high ends of every item. The logged values are derived from these. */
+  range: { low: Macros; high: Macros };
   items: { name: string; caloriesLow: number; caloriesHigh: number }[];
   assumptions: string[];
   warnings: MacroWarning[];
@@ -167,6 +170,17 @@ function minMacros(a: Macros, b: Macros): Macros {
     carbsG: Math.min(a.carbsG, b.carbsG),
     fatG: Math.min(a.fatG, b.fatG),
   };
+}
+
+/** The midpoint of low..high plus AI_ESTIMATE_MARGIN of it, field by field, rounded. */
+export function marginAboveMidpoint(low: Macros, high: Macros): Macros {
+  const pick = (a: number, b: number) => ((a + b) / 2) * (1 + AI_ESTIMATE_MARGIN);
+  return rounded({
+    calories: pick(low.calories, high.calories),
+    proteinG: pick(low.proteinG, high.proteinG),
+    carbsG: pick(low.carbsG, high.carbsG),
+    fatG: pick(low.fatG, high.fatG),
+  });
 }
 
 function sumMacros(list: Macros[]): Macros {
@@ -295,15 +309,15 @@ export function createFoodAi(provider: AiProvider, logger: Logger, timeoutMs: nu
       if (parsed.data.items.length === 0) {
         throw unusable('The AI result could not be used. Try again, or enter the food yourself.');
       }
-      // Each item's high end, field by field (a swapped low/high is read the right way round).
+      // Each item's low and high, field by field (a swapped pair is read the right way round).
       const items = parsed.data.items.map((item) => ({
         name: cleanUntrustedText(item.name, 100) ?? 'Item',
         high: maxMacros(item.low, item.high),
         low: minMacros(item.low, item.high),
       }));
+      const low = sumMacros(items.map((item) => item.low));
       const high = sumMacros(items.map((item) => item.high));
-      // Lean high: calories round up to the next 10.
-      const macros = { ...rounded(high), calories: Math.ceil(high.calories / 10) * 10 };
+      const macros = marginAboveMidpoint(low, high);
       const check = checkMacros(macros);
       if (!check.ok)
         throw unusable(
@@ -315,7 +329,7 @@ export function createFoodAi(provider: AiProvider, logger: Logger, timeoutMs: nu
         .slice(0, 8);
       return {
         ...macros,
-        caloriesLow: Math.round(sumMacros(items.map((item) => item.low)).calories),
+        range: { low: rounded(low), high: rounded(high) },
         items: items.map((item) => ({
           name: item.name,
           caloriesLow: Math.round(item.low.calories),

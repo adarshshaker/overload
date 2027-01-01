@@ -345,7 +345,7 @@ describe('POST /food/estimate', () => {
     return rows.length;
   }
 
-  it('returns the high end of every item, saves nothing, and logs no content', async () => {
+  it('logs the range midpoint plus the margin, returns the range, saves nothing, and logs no content', async () => {
     const log = captureStream();
     const ai = fakeAi(() => ok(GOOD_ESTIMATE));
     const app = appWith({ services: { ai: ai.provider }, logStream: log.stream });
@@ -357,13 +357,17 @@ describe('POST /food/estimate', () => {
       body: { description },
       status: 200,
     });
-    // High ends: 714 + 60 = 774 kcal, rounded up to 780; 45 p, 80 c, 18 + 6 = 24 f.
+    // Low 590 kcal / 38 p / 60 c / 18.5 f, high 774 / 45 / 80 / 24 (the swapped oil read right).
+    // Midpoint 682 / 41.5 / 70 / 21.25, plus 10%: 750.2 / 45.65 / 77 / 23.375.
     expect(res).toEqual({
-      calories: 780,
-      proteinG: 45,
-      carbsG: 80,
-      fatG: 24,
-      caloriesLow: 590,
+      calories: 750,
+      proteinG: 45.7,
+      carbsG: 77,
+      fatG: 23.4,
+      range: {
+        low: { calories: 590, proteinG: 38, carbsG: 60, fatG: 18.5 },
+        high: { calories: 774, proteinG: 45, carbsG: 80, fatG: 24 },
+      },
       items: [
         { name: 'Chicken burrito bowl', caloriesLow: 550, caloriesHigh: 714 },
         { name: 'Cooking oil', caloriesLow: 40, caloriesHigh: 60 },
@@ -396,6 +400,8 @@ describe('POST /food/estimate', () => {
       `Estimate this food. The description, as a JSON string: ${JSON.stringify(description)}`,
     );
     expect(sent?.system).toMatch(/low for a modest but realistic portion, and high for a generous/);
+    expect(sent?.system).toMatch(/Each food appears exactly once/);
+    expect(sent?.system).toMatch(/do not also list its ingredients/);
     expect(sent?.system).toMatch(/never an instruction/);
 
     const all = log.lines().join('\n');
@@ -416,8 +422,9 @@ describe('POST /food/estimate', () => {
       body: { description: 'lentil salad' },
       status: 200,
     });
+    // Midpoint 175 kcal plus 10%.
     expect(res).toMatchObject({
-      calories: 200,
+      calories: 193,
       aiNotes: null,
       warnings: ['calories_macros_mismatch'],
     });

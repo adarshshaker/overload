@@ -114,7 +114,7 @@ export function createFoodRoutes(
       tag: TAG,
       summary: 'Estimate calories and macros from a description',
       description:
-        'The model splits the meal into items and gives each a low (modest portion) and high (generous portion) value; the totals are the high end of every item, with calories rounded up to the next 10, so estimates lean high. caloriesLow is the sum of the low ends. Impossible values are 422; calories that miss 4/4/9 times the macros are returned with the calories_macros_mismatch warning. Does not need healthDataAiConsent (that covers sleep and recovery data). Nothing is saved: after the user confirms, POST /food-logs with source ai_estimate and the returned aiNotes. Counts toward the per-user AI rate limit and daily cap.',
+        'The model splits the meal into items and gives each a low (modest portion) and high (generous portion) value; each food appears once (a dish’s ingredients are not listed again). The logged calories and macros are the midpoint of the summed low-high range plus a 10% margin (AI_ESTIMATE_MARGIN); range returns the full low and high totals so the app can show them. Impossible values are 422; calories that miss 4/4/9 times the macros are returned with the calories_macros_mismatch warning. Does not need healthDataAiConsent (that covers sleep and recovery data). Nothing is saved: after the user confirms, POST /food-logs with source ai_estimate and the returned aiNotes. Counts toward the per-user AI rate limit and daily cap.',
       auth: true,
       middleware: [aiLimiter, requireAi],
       body: FoodEstimateRequestSchema,

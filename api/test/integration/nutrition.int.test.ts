@@ -38,9 +38,15 @@ describe('profile', () => {
       status: 200,
     });
     // Age is the local year (2026 or later) minus 1990. At 36: BMR 1782.716 + 5 x (30 - 36)
-    // = 1752.716, x 1.55 = 2716.71 -> 2717. Computed from the server's local year so the
-    // test still holds in later years.
-    const age = new Date().getUTCFullYear() - 1990;
+    // = 1752.716, x 1.55 = 2716.71 -> 2717. Computed from the user's local (New York) year, as
+    // the server does, so the test holds in later years and in the hours around New Year when
+    // the UTC year is already the next one.
+    const nyYear = Number(
+      new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric' }).format(
+        new Date(),
+      ),
+    );
+    const age = nyYear - 1990;
     const kg = 180 * 0.45359237;
     const expected = Math.round((10 * kg + 6.25 * 177.8 - 5 * age + 5) * 1.55);
     expect(profile).toMatchObject({

@@ -396,18 +396,25 @@ export const FoodEstimateItemSchema = z.strictObject({
   caloriesHigh: z.number().int(),
 });
 
+const EstimateMacrosSchema = z.strictObject({
+  calories: z.number().int(),
+  proteinG: z.number(),
+  carbsG: z.number(),
+  fatG: z.number(),
+});
+
 /**
  * POST /food/estimate. Nothing is saved: after the user confirms, the app saves the entry with
- * POST /food-logs, source ai_estimate and aiNotes. The totals are the high end of every item's
- * range, so estimates lean high.
+ * POST /food-logs, source ai_estimate and aiNotes. The top-level values are the midpoint of the
+ * range plus a 10% margin; range holds the full low and high totals for display.
  */
 export const FoodEstimateResponseSchema = z.strictObject({
   calories: z.number().int(),
   proteinG: z.number(),
   carbsG: z.number(),
   fatG: z.number(),
-  /** Sum of the low ends, for showing the range. */
-  caloriesLow: z.number().int(),
+  /** Summed low (modest) and high (generous) ends of every item. */
+  range: z.strictObject({ low: EstimateMacrosSchema, high: EstimateMacrosSchema }),
   items: z.array(FoodEstimateItemSchema),
   /** Model output, untrusted: render as plain text only. */
   assumptions: z.array(z.string()),
