@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
 import {
+  checkRange,
   ClientIdSchema,
+  DateRangeShape,
   DateTimeSchema,
   EquipmentTypeSchema,
   LocalDateSchema,
@@ -262,18 +264,6 @@ export const FinishWorkoutRequestSchema = z.strictObject({
   endedAt: DateTimeSchema.optional(),
 });
 export type FinishWorkoutRequest = z.infer<typeof FinishWorkoutRequestSchema>;
-
-const DateRangeShape = { from: LocalDateSchema, to: LocalDateSchema };
-const MAX_RANGE_DAYS = 366;
-
-/** Inclusive date range checks: from <= to, at most 366 days. */
-function checkRange(q: { from: string; to: string }, ctx: z.core.$RefinementCtx): void {
-  if (q.from > q.to) {
-    ctx.addIssue({ code: 'custom', message: 'from must not be after to', path: ['from'] });
-  } else if ((Date.parse(q.to) - Date.parse(q.from)) / 86_400_000 > MAX_RANGE_DAYS) {
-    ctx.addIssue({ code: 'custom', message: 'The range may span at most 366 days', path: ['to'] });
-  }
-}
 
 export const ListWorkoutsQuerySchema = z
   .strictObject({ ...DateRangeShape, ...PageQueryShape })

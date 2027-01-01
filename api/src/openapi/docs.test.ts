@@ -15,6 +15,11 @@ describe('docs/API.md and docs/openapi.json', () => {
     expect(readFileSync(`${DOCS_DIR}API.md`, 'utf8')).toBe(markdown);
   });
 
+  it('render every field with a real type (nullable type lists included)', () => {
+    expect(markdown).not.toMatch(/: unknown;/);
+    expect(markdown).toContain('nextCursor: string | null;');
+  });
+
   it('list every endpoint', () => {
     const doc = JSON.parse(openapi) as { paths: Record<string, Record<string, unknown>> };
     for (const route of docRoutes()) {

@@ -7,9 +7,14 @@ import type {
 import { describe, expect, it } from 'vitest';
 
 import { uuidv7 } from '../../src/ids.js';
-import { call, registerUser, type TestUser, useApi } from './api.js';
+import {
+  type ActivityLevel,
+  ageFromBirthYear,
+  maintenanceCalories,
+} from '../../src/nutrition/maintenance.js';
+import { call, registerEmptyUser, type TestUser, useApi } from './api.js';
 
-const { app } = useApi();
+const { app, pool } = useApi();
 
 const T0 = Date.parse('2026-12-01T10:00:00.000Z');
 const at = (offsetMs: number) => new Date(T0 + offsetMs).toISOString();
@@ -77,7 +82,8 @@ async function expectConverged(a: Device, b: Device): Promise<void> {
 }
 
 async function twoDevices() {
-  const user = await registerUser(app);
+  // Empty account: the equipment cases must not clash with the default barbell.
+  const user = await registerEmptyUser(app, pool);
   const a = new Device(user);
   const b = new Device(user);
   await a.pull();
@@ -398,6 +404,138 @@ describe('sync: unique conflicts never block a push', () => {
           .filter((p) => p.isActive)
           .map((p) => p.id),
       ).toEqual([p2]);
+    });
+  });
+
+  describe('the profile: one row per user, merged per field across devices', () => {
+    const profile = {
+      birthYear: 1990,
+      sex: 'male',
+      heightInches: 70,
+      weightLbs: 180,
+      activityLevel: 'moderate',
+    };
+    const expectedMaintenance = (weightLbs: number, activityLevel: ActivityLevel) =>
+      maintenanceCalories(
+        {
+          sex: 'male',
+          weightLbs,
+          heightInches: 70,
+          ageYears: ageFromBirthYear(1990, new Date().toISOString().slice(0, 10)),
+        },
+        activityLevel,
+      );
+    const profileOf = (d: Device) => {
+      const rows = d.live('user_profile');
+      expect(rows).toHaveLength(1);
+      return rows[0] ?? {};
+    };
+
+    it('merges offline edits from two devices and recomputes maintenance', async () => {
+      const { a, b } = await twoDevices();
+      const id = a.user.userId;
+      await a.push([upsert('user_profile', id, profile, at(0))]);
+      await a.pull();
+      await b.pull();
+
+      // Both offline: A edits weight and water goal; B edits the unit and, later, the water goal.
+      await b.push([
+        upsert('user_profile', id, { weightUnit: 'kg' }, at(3_000)),
+        upsert('user_profile', id, { waterGoalOz: 100 }, at(4_000)),
+      ]);
+      const res = await a.push([
+        upsert('user_profile', id, { weightLbs: 175, waterGoalOz: 80 }, at(2_000)),
+      ]);
+      expect(res.results[0]?.status).toBe('applied');
+
+      await expectConverged(a, b);
+      expect(profileOf(a)).toMatchObject({
+        id,
+        weightLbs: 175,
+        weightUnit: 'kg',
+        waterGoalOz: 100,
+        weekStart: 'monday',
+        maintenanceCalories: expectedMaintenance(175, 'moderate'),
+        adaptiveMaintenanceCalories: null,
+        healthDataAiConsent: false,
+      });
+      const online = await call<Record<string, unknown>>(app, a.user, 'get', '/profile');
+      expect(online).toMatchObject({ weightLbs: 175, weightUnit: 'kg', waterGoalOz: 100 });
+    });
+
+    it('two devices creating the profile offline produce one row, merged per field', async () => {
+      const { a, b } = await twoDevices();
+      const id = a.user.userId;
+      await a.push([upsert('user_profile', id, { ...profile, weekStart: 'sunday' }, at(1_000))]);
+      await b.push([
+        upsert(
+          'user_profile',
+          id,
+          { ...profile, weightLbs: 190, activityLevel: 'active' },
+          at(500),
+        ),
+      ]);
+      await expectConverged(a, b);
+      // A's create is newer for every field it sent; B's older values lose.
+      expect(profileOf(b)).toMatchObject({
+        weightLbs: 180,
+        activityLevel: 'moderate',
+        weekStart: 'sunday',
+        maintenanceCalories: expectedMaintenance(180, 'moderate'),
+      });
+    });
+
+    it('an online PUT /profile and an older offline edit: the newer write wins per field', async () => {
+      const { a } = await twoDevices();
+      const id = a.user.userId;
+      await call(app, a.user, 'put', '/profile', { body: { ...profile, waterGoalOz: 90 } });
+      // Stamped before the PUT (T0 is in the past): loses for weightLbs; weekStart is new.
+      await a.push([upsert('user_profile', id, { weightLbs: 200, weekStart: 'sunday' }, at(0))]);
+      await a.pull();
+      expect(profileOf(a)).toMatchObject({ weightLbs: 180, waterGoalOz: 90, weekStart: 'sunday' });
+    });
+
+    it('health data AI consent changes only through PUT /profile; sync keeps it', async () => {
+      const { a } = await twoDevices();
+      const id = a.user.userId;
+      await call(app, a.user, 'put', '/profile', {
+        body: { ...profile, healthDataAiConsent: true },
+      });
+      await a.push([upsert('user_profile', id, { waterGoalOz: 70 }, new Date().toISOString())]);
+      await a.pull();
+      expect(profileOf(a)).toMatchObject({ waterGoalOz: 70, healthDataAiConsent: true });
+    });
+
+    it('rejects server-only fields, another id, deletes and an impossible age', async () => {
+      const { a } = await twoDevices();
+      const id = a.user.userId;
+      await a.push([upsert('user_profile', id, profile, at(0))]);
+      const rejected = async (change: SyncChange) =>
+        call<{ error: { code: string } }>(app, a.user, 'post', '/sync/push', {
+          body: { changes: [change] },
+          status: 400,
+        });
+      for (const field of [
+        { maintenanceCalories: 1500 },
+        { adaptiveMaintenanceCalories: 1500 },
+        { healthDataAiConsent: true },
+      ]) {
+        expect((await rejected(upsert('user_profile', id, field, at(1)))).error.code).toBe(
+          'VALIDATION_ERROR',
+        );
+      }
+      await rejected(upsert('user_profile', uuidv7(), profile, at(1)));
+      await rejected({ op: 'delete', table: 'user_profile', id, timestamp: at(1) });
+      await rejected(
+        upsert('user_profile', id, { birthYear: new Date().getFullYear() - 5 }, at(1)),
+      );
+
+      await a.pull();
+      expect(profileOf(a)).toMatchObject({
+        ...profile,
+        maintenanceCalories: expectedMaintenance(180, 'moderate'),
+        healthDataAiConsent: false,
+      });
     });
   });
 });

@@ -6,7 +6,7 @@ import { withUserTransaction } from '../../src/db.js';
 import { uuidv7 } from '../../src/ids.js';
 import { applyChanges } from '../../src/sync/engine.js';
 import { fieldWrites, readSql } from '../../src/sync/store.js';
-import { registerUser, useApi } from './api.js';
+import { registerEmptyUser, registerUser, useApi } from './api.js';
 
 const { app, pool } = useApi();
 
@@ -49,7 +49,7 @@ async function versionOf(id: string): Promise<number> {
  */
 describe('sync: overlapping transactions committing out of order', () => {
   it('a pull still receives both rows', async () => {
-    const user = await registerUser(app);
+    const user = await registerEmptyUser(app, pool); // the pull must return exactly the two rows written here
     const lowId = uuidv7();
     const highId = uuidv7();
     const written = deferred();

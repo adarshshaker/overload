@@ -60,6 +60,37 @@ const configSchema = z.object({
   AUTH_RATE_LIMIT_IP_MAX: positiveInt(30),
   /** Failed login/register attempts per email per window before a temporary lock-out. */
   AUTH_RATE_LIMIT_EMAIL_MAX: positiveInt(5),
+  /**
+   * OpenAI API key for label scans and food estimates. Optional: without it those two endpoints
+   * answer 503 AI_UNAVAILABLE and everything else works. Server-side only, never logged.
+   */
+  OPENAI_API_KEY: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value === undefined || value === '' ? undefined : value)),
+  /** A vision-capable model that supports structured outputs (json_schema, strict). */
+  OPENAI_MODEL: z.string().trim().min(1).max(100).default('gpt-5.4-mini'),
+  /** Per AI request, including the model's own time. */
+  AI_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
+  /** Per-user burst limit across both AI endpoints: AI_RATE_LIMIT_MAX per AI_RATE_LIMIT_WINDOW_MS. */
+  AI_RATE_LIMIT_WINDOW_MS: positiveInt(60_000),
+  AI_RATE_LIMIT_MAX: positiveInt(6),
+  /** Per-user AI requests per local day, counted in Postgres. */
+  AI_DAILY_REQUEST_CAP: positiveInt(50),
+  /** Per-user data exports per local day. */
+  EXPORT_DAILY_LIMIT: positiveInt(3),
+  /**
+   * Contact for the Open Food Facts User-Agent, which they require ("AppName/Version (contact)").
+   * An email or URL that reaches whoever runs this deployment.
+   */
+  OPEN_FOOD_FACTS_CONTACT: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(/^[^\r\n()]*$/, 'must be one line without parentheses')
+    .default(''),
+  OPEN_FOOD_FACTS_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(5_000),
   TRUST_PROXY: z
     .string()
     .regex(/^(false|\d+)$/, 'must be "false" or a number of proxy hops')
@@ -78,6 +109,72 @@ export interface Config {
   jwt: { secret: Uint8Array; issuer: string; audience: string };
   dbPoolMax: number;
   authRateLimit: { windowMs: number; ipMax: number; emailMax: number };
+  ai: {
+    /** Undefined when AI is not configured. */
+    apiKey: string | undefined;
+    model: string;
+    timeoutMs: number;
+    rateLimit: { windowMs: number; max: number };
+    dailyCap: number;
+  };
+  exportDailyLimit: number;
+  openFoodFacts: { userAgent: string; timeoutMs: number };
+}
+
+/** The background worker's settings: only what it uses, so it holds no API secrets. */
+export interface WorkerConfig {
+  nodeEnv: Config['nodeEnv'];
+  logLevel: Config['logLevel'];
+  databaseUrl: string;
+  dbPoolMax: number;
+}
+
+const workerConfigSchema = configSchema.pick({
+  NODE_ENV: true,
+  LOG_LEVEL: true,
+  DATABASE_URL: true,
+  DB_POOL_MAX: true,
+});
+
+export type WorkerConfigResult =
+  { ok: true; config: WorkerConfig } | { ok: false; errors: string[] };
+
+export function loadWorkerConfig(env: Record<string, string | undefined>): WorkerConfigResult {
+  const parsed = workerConfigSchema.safeParse(env);
+  if (!parsed.success) return { ok: false, errors: describeIssues(parsed.error) };
+  return {
+    ok: true,
+    config: {
+      nodeEnv: parsed.data.NODE_ENV,
+      logLevel: parsed.data.LOG_LEVEL,
+      databaseUrl: parsed.data.DATABASE_URL,
+      dbPoolMax: parsed.data.DB_POOL_MAX,
+    },
+  };
+}
+
+export const APP_VERSION = '0.0.0';
+
+/**
+ * POST /food/estimate logs the midpoint of each total's low-high range plus this fraction of it
+ * (0.1 = 10%), for calories and every macro.
+ */
+export const AI_ESTIMATE_MARGIN = 0.1;
+
+/** The User-Agent Open Food Facts asks every client to send. */
+export function openFoodFactsUserAgent(contact: string): string {
+  return contact === '' ? `Overload/${APP_VERSION}` : `Overload/${APP_VERSION} (${contact})`;
+}
+
+/** One message per problem, naming the variable but never including its value. */
+function describeIssues(error: z.ZodError): string[] {
+  return error.issues.map((issue) => {
+    const name = issue.path[0];
+    const label = typeof name === 'string' ? name : 'config';
+    const message =
+      issue.code === 'invalid_type' && issue.input === undefined ? 'is required' : issue.message;
+    return `${label} ${message}`;
+  });
 }
 
 export type ConfigResult = { ok: true; config: Config } | { ok: false; errors: string[] };
@@ -88,16 +185,7 @@ export type ConfigResult = { ok: true; config: Config } | { ok: false; errors: s
  */
 export function loadConfig(env: Record<string, string | undefined>): ConfigResult {
   const parsed = configSchema.safeParse(env);
-  if (!parsed.success) {
-    const errors = parsed.error.issues.map((issue) => {
-      const name = issue.path[0];
-      const label = typeof name === 'string' ? name : 'config';
-      const message =
-        issue.code === 'invalid_type' && issue.input === undefined ? 'is required' : issue.message;
-      return `${label} ${message}`;
-    });
-    return { ok: false, errors };
-  }
+  if (!parsed.success) return { ok: false, errors: describeIssues(parsed.error) };
 
   const data = parsed.data;
   return {
@@ -120,6 +208,18 @@ export function loadConfig(env: Record<string, string | undefined>): ConfigResul
         windowMs: data.AUTH_RATE_LIMIT_WINDOW_MS,
         ipMax: data.AUTH_RATE_LIMIT_IP_MAX,
         emailMax: data.AUTH_RATE_LIMIT_EMAIL_MAX,
+      },
+      ai: {
+        apiKey: data.OPENAI_API_KEY,
+        model: data.OPENAI_MODEL,
+        timeoutMs: data.AI_TIMEOUT_MS,
+        rateLimit: { windowMs: data.AI_RATE_LIMIT_WINDOW_MS, max: data.AI_RATE_LIMIT_MAX },
+        dailyCap: data.AI_DAILY_REQUEST_CAP,
+      },
+      exportDailyLimit: data.EXPORT_DAILY_LIMIT,
+      openFoodFacts: {
+        userAgent: openFoodFactsUserAgent(data.OPEN_FOOD_FACTS_CONTACT),
+        timeoutMs: data.OPEN_FOOD_FACTS_TIMEOUT_MS,
       },
     },
   };

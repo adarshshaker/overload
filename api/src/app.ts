@@ -16,7 +16,19 @@ import { type AnyRoute, mountRoute } from './http/route.js';
 import { createHttpLogger } from './logger.js';
 import { createAuthRoutes } from './routes/auth.js';
 import { createExerciseRoutes } from './routes/exercises.js';
+import { createFoodAi } from './ai/food-ai.js';
+import { type AiProvider, createOpenAiProvider } from './ai/provider.js';
+import {
+  createBarcodeLookup,
+  createOpenFoodFactsClient,
+  type FetchLike,
+} from './food/open-food-facts.js';
+import { createAccountRoutes } from './routes/account.js';
+import { createBodyRoutes } from './routes/body.js';
+import { createFoodRoutes } from './routes/food.js';
 import { createHealthRouter } from './routes/health.js';
+import { createNutritionRoutes } from './routes/nutrition.js';
+import { createProfileRoutes } from './routes/profile.js';
 import { createProgramRoutes } from './routes/programs.js';
 import { createSyncRoutes } from './routes/sync.js';
 import { createWorkoutRoutes } from './routes/workouts.js';
@@ -32,13 +44,49 @@ export interface AppDeps {
   /** Readiness probe target. Defaults to the pool; unit tests pass a stub. */
   db?: Db;
   logger: Logger;
+  /** Outside services, replaceable in tests. Defaults: the real providers from config. */
+  services?: ExternalServices;
+}
+
+export interface ExternalServices {
+  /** The model provider. Default: OpenAI when OPENAI_API_KEY is set, else none (AI routes 503). */
+  ai?: AiProvider | null;
+  /** fetch used for Open Food Facts. Default: global fetch. */
+  fetch?: FetchLike;
 }
 
 /** Every API route, public and authenticated, in mount order. Also the source of docs/API.md. */
-export function createRoutes(config: Config, pool: pg.Pool): AnyRoute[] {
+export function createRoutes(
+  config: Config,
+  pool: pg.Pool,
+  logger?: Logger,
+  services: ExternalServices = {},
+): AnyRoute[] {
   const tokens = createAccessTokenService(config.jwt);
+  const ai =
+    services.ai !== undefined
+      ? services.ai
+      : config.ai.apiKey === undefined
+        ? null
+        : createOpenAiProvider({
+            apiKey: config.ai.apiKey,
+            model: config.ai.model,
+            timeoutMs: config.ai.timeoutMs,
+          });
+  const fetchProduct = createOpenFoodFactsClient({
+    ...config.openFoodFacts,
+    ...(services.fetch ? { fetch: services.fetch } : {}),
+  });
   return [
     ...createAuthRoutes(createAuthService(pool, tokens), config),
+    ...createAccountRoutes(pool, config),
+    ...createProfileRoutes(pool),
+    ...createBodyRoutes(pool),
+    ...createNutritionRoutes(pool),
+    ...createFoodRoutes(pool, config, {
+      foodAi: ai && logger ? createFoodAi(ai, logger, config.ai.timeoutMs) : undefined,
+      lookupBarcode: createBarcodeLookup(pool, fetchProduct, logger),
+    }),
     ...createExerciseRoutes(pool),
     ...createProgramRoutes(pool),
     ...createWorkoutRoutes(pool),
@@ -46,7 +94,7 @@ export function createRoutes(config: Config, pool: pg.Pool): AnyRoute[] {
   ];
 }
 
-export function createApp({ config, pool, db = pool, logger }: AppDeps): Express {
+export function createApp({ config, pool, db = pool, logger, services }: AppDeps): Express {
   const app = express();
 
   // Must match the real number of proxy hops, or per-IP rate limiting is wrong (see TRUST_PROXY).
@@ -87,9 +135,9 @@ export function createApp({ config, pool, db = pool, logger }: AppDeps): Express
 
   app.use(createHealthRouter(db));
 
-  const requireAuth = createRequireAuth(createAccessTokenService(config.jwt));
+  const requireAuth = createRequireAuth(createAccessTokenService(config.jwt), pool);
   const options = { requireAuth, validateResponses: config.nodeEnv !== 'production' };
-  const routes = createRoutes(config, pool);
+  const routes = createRoutes(config, pool, logger, services);
   // mountRoute puts requireAuth in front of every route with auth: true. A unit test checks that
   // only /auth/* routes are public.
   const router = express.Router();

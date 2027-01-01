@@ -1,12 +1,16 @@
 import type {
+  BodyWeightLog,
   ErrorResponse,
   Exercise,
+  FoodLog,
   Page,
   Program,
   ProgramDay,
   ProgramDayExercise,
   SyncChange,
   SyncPullResponse,
+  UserEquipment,
+  WaterLog,
   Workout,
   WorkoutSet,
 } from '@overload/shared';
@@ -34,6 +38,10 @@ interface Resources {
   dayExercise: ProgramDayExercise;
   workout: Workout;
   set: WorkoutSet;
+  equipment: UserEquipment;
+  bodyWeight: BodyWeightLog;
+  water: WaterLog;
+  food: FoodLog;
 }
 
 async function createResources(user: TestUser): Promise<Resources> {
@@ -57,7 +65,19 @@ async function createResources(user: TestUser): Promise<Resources> {
   const set = await call<WorkoutSet>(app, user, 'post', `/workouts/${workout.id}/sets`, {
     body: { exerciseId: exercise.id, setNumber: 1, reps: 5, weightLbs: 225 },
   });
-  return { exercise, program, day, dayExercise, workout, set };
+  const equipment = await call<UserEquipment>(app, user, 'post', '/equipment', {
+    body: { equipmentType: 'machine', incrementsLbs: [10] },
+  });
+  const bodyWeight = await call<BodyWeightLog>(app, user, 'post', '/body-weight', {
+    body: { localDate: '2026-12-14', weightLbs: 180 },
+  });
+  const water = await call<WaterLog>(app, user, 'post', '/water', {
+    body: { localDate: '2026-12-14', amountOz: 16 },
+  });
+  const food = await call<FoodLog>(app, user, 'post', '/food-logs', {
+    body: { localDate: '2026-12-14', mealName: 'Lunch', calories: 500 },
+  });
+  return { exercise, program, day, dayExercise, workout, set, equipment, bodyWeight, water, food };
 }
 
 /** Highest sync_version over every row user A owns: unchanged means nothing of A's was touched. */
@@ -70,7 +90,11 @@ async function versionOf(userId: string): Promise<number> {
        UNION ALL SELECT max(sync_version) FROM program_day_exercises WHERE user_id = $1
        UNION ALL SELECT max(sync_version) FROM workouts WHERE user_id = $1
        UNION ALL SELECT max(sync_version) FROM workout_sets WHERE user_id = $1
-       UNION ALL SELECT max(sync_version) FROM personal_records WHERE user_id = $1) x`,
+       UNION ALL SELECT max(sync_version) FROM personal_records WHERE user_id = $1
+       UNION ALL SELECT max(sync_version) FROM user_equipment WHERE user_id = $1
+       UNION ALL SELECT max(sync_version) FROM body_weight_logs WHERE user_id = $1
+       UNION ALL SELECT max(sync_version) FROM water_logs WHERE user_id = $1
+       UNION ALL SELECT max(sync_version) FROM food_logs WHERE user_id = $1) x`,
     [userId],
   );
   return rows[0]?.v ?? 0;
@@ -128,6 +152,18 @@ function idRouteCases(): Record<
     },
     'patch /sets/:id': { id: ra.set.id, body: { weightLbs: 1 } },
     'delete /sets/:id': { id: ra.set.id },
+    'get /equipment/:id': { id: ra.equipment.id },
+    'patch /equipment/:id': { id: ra.equipment.id, body: { incrementsLbs: [1] } },
+    'delete /equipment/:id': { id: ra.equipment.id },
+    'get /body-weight/:id': { id: ra.bodyWeight.id },
+    'patch /body-weight/:id': { id: ra.bodyWeight.id, body: { weightLbs: 100 } },
+    'delete /body-weight/:id': { id: ra.bodyWeight.id },
+    'get /water/:id': { id: ra.water.id },
+    'patch /water/:id': { id: ra.water.id, body: { amountOz: 1 } },
+    'delete /water/:id': { id: ra.water.id },
+    'get /food-logs/:id': { id: ra.food.id },
+    'patch /food-logs/:id': { id: ra.food.id, body: { calories: 1 } },
+    'delete /food-logs/:id': { id: ra.food.id },
   };
 }
 
@@ -173,6 +209,14 @@ describe('authorization: user B against user A', () => {
       ['patch', `/sets/${rb.set.id}`, { exerciseId: ra.exercise.id }],
       ['post', '/exercises', { ...exerciseBody, id: ra.exercise.id }],
       ['post', '/workouts', { id: ra.workout.id }],
+      ['post', '/equipment', { id: ra.equipment.id, equipmentType: 'cable', incrementsLbs: [5] }],
+      ['post', '/body-weight', { id: ra.bodyWeight.id, localDate: '2026-12-20', weightLbs: 150 }],
+      ['post', '/water', { id: ra.water.id, localDate: '2026-12-20', amountOz: 1 }],
+      [
+        'post',
+        '/food-logs',
+        { id: ra.food.id, localDate: '2026-12-20', mealName: 'Mine', calories: 1 },
+      ],
     ];
     for (const [method, path, body] of cases) {
       const res = await request(app)[method as 'post'](path).set(b.auth).send(body);
@@ -193,6 +237,10 @@ describe('authorization: user B against user A', () => {
       await call<Page<{ id: string }>>(app, b, 'get', '/programs'),
       await call<Page<{ id: string }>>(app, b, 'get', '/workouts', { query: range }),
       await call<Page<{ id: string; workoutSetId: string }>>(app, b, 'get', '/prs'),
+      await call<Page<{ id: string }>>(app, b, 'get', '/equipment'),
+      await call<Page<{ id: string }>>(app, b, 'get', '/body-weight', { query: range }),
+      await call<Page<{ id: string }>>(app, b, 'get', '/water', { query: range }),
+      await call<Page<{ id: string }>>(app, b, 'get', '/food-logs', { query: range }),
     ];
     for (const list of lists) {
       expect(list.items.length).toBeGreaterThan(0);

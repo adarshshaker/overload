@@ -25,10 +25,11 @@ export const REDACT_PATHS = [
 export function createLogger(
   config: Pick<Config, 'logLevel' | 'nodeEnv'>,
   destination?: DestinationStream,
+  service = 'overload-api',
 ): Logger {
   const options = {
     level: config.logLevel,
-    base: { service: 'overload-api', env: config.nodeEnv },
+    base: { service, env: config.nodeEnv },
     redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
     timestamp: pino.stdTimeFunctions.isoTime,
   };
